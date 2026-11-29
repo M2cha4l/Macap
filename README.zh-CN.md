@@ -17,6 +17,14 @@ https://github.com/user-attachments/assets/f1690237-433f-407e-ae71-cc448c58586e
 
 ![Macap 设置界面](docs/settings-zh.jpg)
 
+### 让 AI 帮你安装和调设置
+
+仓库里附带一个 AI skill：[`skills/macap`](skills/macap/SKILL.md)。AI 会安装最新版本、校验下载文件，再根据 Macap 的日志调整档位和分辨率。它不会使用管理员权限。macOS 的权限弹窗和 PS5 的设置仍然由你自己操作。
+
+- 任何 AI 工具（Claude Code、Codex、Cursor 等）：把下面这句话发给它。
+  > 阅读 https://github.com/M2cha4l/Macap/blob/main/skills/macap/SKILL.md ，按里面的步骤安装 Macap，并为我的 Mac 调好设置。
+- 想把它装成 skill 长期使用：`npx skills add M2cha4l/Macap`
+
 ## 准备
 
 1. Mac：Apple Silicon（M1 到 M5），macOS 14 或更新。

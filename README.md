@@ -17,6 +17,14 @@ https://github.com/user-attachments/assets/f1690237-433f-407e-ae71-cc448c58586e
 
 ![Macap settings](docs/settings-en.jpg)
 
+### Let an AI agent install and tune it
+
+The repo includes an agent skill, [`skills/macap`](skills/macap/SKILL.md). The agent installs the latest release, verifies the download, and tunes the mode and resolution from Macap's log. It never uses admin rights. You still click the macOS permission prompts and change the PS5 settings yourself.
+
+- Any agent (Claude Code, Codex, Cursor and others): paste this message.
+  > Read https://github.com/M2cha4l/Macap/blob/main/skills/macap/SKILL.md and follow it to install Macap and tune it for my Mac.
+- To keep it as a skill: `npx skills add M2cha4l/Macap`
+
 ## What you need
 
 1. A Mac with Apple Silicon (M1 to M5) and macOS 14 or later.
