@@ -23,7 +23,10 @@ The repo includes an agent skill, [`skills/macap`](skills/macap/SKILL.md). The a
 
 - Any agent (Claude Code, Codex, Cursor and others): paste this message.
   > Read https://github.com/M2cha4l/Macap/blob/main/skills/macap/SKILL.md and follow it to install Macap and tune it for my Mac.
-- To keep it as a skill: `npx skills add M2cha4l/Macap`
+- To keep it as a Claude Code skill, run this once, then ask Claude Code to install or tune Macap:
+  ```bash
+  git clone --depth 1 https://github.com/M2cha4l/Macap /tmp/Macap && mkdir -p ~/.claude/skills && cp -R /tmp/Macap/skills/macap ~/.claude/skills/
+  ```
 
 ## What you need
 

@@ -23,7 +23,10 @@ https://github.com/user-attachments/assets/f1690237-433f-407e-ae71-cc448c58586e
 
 - 任何 AI 工具（Claude Code、Codex、Cursor 等）：把下面这句话发给它。
   > 阅读 https://github.com/M2cha4l/Macap/blob/main/skills/macap/SKILL.md ，按里面的步骤安装 Macap，并为我的 Mac 调好设置。
-- 想把它装成 skill 长期使用：`npx skills add M2cha4l/Macap`
+- 想在 Claude Code 里长期使用：运行一次下面的命令，之后直接让 Claude Code 安装或调整 Macap。
+  ```bash
+  git clone --depth 1 https://github.com/M2cha4l/Macap /tmp/Macap && mkdir -p ~/.claude/skills && cp -R /tmp/Macap/skills/macap ~/.claude/skills/
+  ```
 
 ## 准备
 
