@@ -41,6 +41,16 @@ The repo includes an agent skill, [`skills/macap`](skills/macap/SKILL.md). The a
    - For 1080p: any USB 3.0 1080p60 card.
 4. Wiring: PS5 → capture card HDMI IN; capture card USB-C → Mac (directly, not through a hub); Mac HDMI → TV or monitor.
 
+## Away from home: PS Remote Play
+
+Without the capture card, Macap can interpolate the PS Remote Play window instead. This input is new and has not been tested with a real Remote Play session yet.
+
+1. Open PS Remote Play and connect to the PS5.
+2. In Macap, choose Input › PS Remote Play Window. With Input set to Auto and no card connected, Macap picks the window by itself.
+3. The first time, allow Screen Recording for Macap in System Settings.
+
+Note: Remote Play streams at most 1080p and is compressed, so picture and delay are worse than with a card. The sound comes from PS Remote Play and plays about 80 ms ahead of the picture.
+
 ## Modes
 
 A steady 60 fps needs ≤ 25.5 ms per frame (a 30 fps picture arrives every 33.3 ms, minus time to reach the screen).

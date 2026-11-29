@@ -41,6 +41,16 @@ https://github.com/user-attachments/assets/f1690237-433f-407e-ae71-cc448c58586e
    - 1080p：普通 USB 3.0 1080p60 卡即可。
 4. 接线：PS5 → 采集卡 HDMI IN；采集卡 USB-C → Mac（直插，不经过扩展坞）；Mac HDMI → 电视或显示器。
 
+## 不在家时：PS Remote Play
+
+没有采集卡时，Macap 可以改为补 PS Remote Play 窗口的画面。这个输入是新加的，还没有用真实的遥控游戏测试过。
+
+1. 打开 PS Remote Play，连上 PS5。
+2. 在 Macap 里选 输入 › PS Remote Play 窗口。输入设为「自动」且没插采集卡时，Macap 会自己选这个窗口。
+3. 第一次使用时，在系统设置里允许 Macap「屏幕录制」。
+
+注意：遥控游戏最高 1080p，而且是压缩过的视频流，画质和延迟都不如采集卡。声音由 PS Remote Play 播放，会比画面早大约 80 ms。
+
 ## 补帧档位
 
 稳定 60 帧需要每帧 ≤ 25.5 ms（30 帧画面每 33.3 ms 来一张，再留出送屏余量）。
