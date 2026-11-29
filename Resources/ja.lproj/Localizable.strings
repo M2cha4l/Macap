@@ -93,7 +93,6 @@
 "Loudest. Loud scenes may clip." = "最大。大きな音の場面では音割れすることがあります。";
 "Input" = "入力";
 "Rescan" = "再スキャン";
-"Finds the capture card. Turn off HDCP on the PS5, or the picture stays black." = "キャプチャカードを自動で探します。PS5 の HDCP をオフにしないと、映像が黒いままです。";
 "Use only this device." = "このデバイスのみ使用します。";
 "Use only this device. It is not a capture card." = "このデバイスのみ使用します。キャプチャカードではありません。";
 "Look for devices again." = "デバイスを再検索します。";
@@ -158,3 +157,8 @@
 "Press P for settings" = "P で設定を開く";
 "Or move the mouse to show the Settings button" = "またはマウスを動かすと設定ボタンが表示されます";
 "%.0f Hz signal · %.0f fps new · %.0f ms" = "信号 %.0f Hz · 新規 %.0f fps · %.0f ms";
+"Remote Play window closed. Waiting…" = "Remote Play のウィンドウが閉じました。待機中…";
+"Macap needs Screen Recording access. Allow it in System Settings, then reopen Macap" = "画面収録の許可が必要です。システム設定で Macap を許可して、Macap を開き直してください";
+"PS Remote Play Window" = "PS Remote Play ウィンドウ";
+"Finds the capture card, or the PS Remote Play window when there is no card. Turn off HDCP on the PS5, or the picture stays black." = "キャプチャカードを自動で探します。カードがないときは PS Remote Play のウィンドウを使います。PS5 の HDCP をオフにしないと、映像が黒いままです。";
+"For play away from home: interpolates the PS Remote Play picture. Needs Screen Recording access. Picture and delay are worse than a capture card." = "外出先で使います。PS Remote Play の映像を補間します。画面収録の許可が必要です。画質と遅延はキャプチャカードより劣ります。";

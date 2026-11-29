@@ -93,7 +93,6 @@
 "Loudest. Loud scenes may clip." = "El más alto. Las escenas fuertes pueden saturar.";
 "Input" = "Entrada";
 "Rescan" = "Volver a buscar";
-"Finds the capture card. Turn off HDCP on the PS5, or the picture stays black." = "Busca la capturadora. Desactiva HDCP en la PS5 o la imagen se queda en negro.";
 "Use only this device." = "Usar solo este dispositivo.";
 "Use only this device. It is not a capture card." = "Usar solo este dispositivo. No es una capturadora.";
 "Look for devices again." = "Buscar dispositivos de nuevo.";
@@ -158,3 +157,8 @@
 "Press P for settings" = "Pulsa P para ver los ajustes";
 "Or move the mouse to show the Settings button" = "O mueve el ratón para ver el botón Ajustes";
 "%.0f Hz signal · %.0f fps new · %.0f ms" = "Señal %.0f Hz · %.0f fps nuevos · %.0f ms";
+"Remote Play window closed. Waiting…" = "Ventana de Remote Play cerrada. Esperando…";
+"Macap needs Screen Recording access. Allow it in System Settings, then reopen Macap" = "Macap necesita acceso a Grabación de pantalla. Permítelo en Ajustes del Sistema y vuelve a abrir Macap";
+"PS Remote Play Window" = "Ventana de PS Remote Play";
+"Finds the capture card, or the PS Remote Play window when there is no card. Turn off HDCP on the PS5, or the picture stays black." = "Busca la capturadora, o la ventana de PS Remote Play si no hay capturadora. Desactiva HDCP en la PS5 o la imagen se quedará en negro.";
+"For play away from home: interpolates the PS Remote Play picture. Needs Screen Recording access. Picture and delay are worse than a capture card." = "Para jugar fuera de casa: interpola la imagen de PS Remote Play. Necesita acceso a Grabación de pantalla. La imagen y el retraso son peores que con una capturadora.";

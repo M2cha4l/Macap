@@ -1,6 +1,6 @@
 import Accelerate
 // Macap: capture device (UVC capture card / camera) -> Apple low-latency
-// frame interpolation (X2) -> fixed-cadence presentation. No screen capture.
+// frame interpolation (X2) -> fixed-cadence presentation. Away from home: the PS Remote Play window instead of a device.
 //
 // Usage (inside the .app bundle):
 //   Macap --list
@@ -17,6 +17,7 @@ import Darwin.Mach
 import IOSurface
 import Metal
 import MetalFX
+import ScreenCaptureKit
 
 // MARK: - Arguments
 
@@ -158,6 +159,7 @@ func parseOptions() -> Options {
         switch a {
         case "--list": o.list = true
         case "--device": o.device = it.next() ?? ""; o.deviceExplicit = true
+        case "--window": o.device = WindowCapture.prefPrefix + (it.next() ?? WindowCapture.remotePlay); o.deviceExplicit = true
         case "--screen": o.screen = Int(it.next() ?? "") ?? 0; o.screenExplicit = true
         case "--offset": o.offsetMs = Double(it.next() ?? "") ?? o.offsetMs
         case "--steady-offset": o.followArrival = false
@@ -2387,6 +2389,162 @@ final class RawUVCCapture {
     }
 }
 
+// MARK: - Window source (PS Remote Play away from home)
+
+/// Another app's window as the video source, for PS Remote Play when the capture card is at home.
+/// ScreenCaptureKit copies the window only when it changes, and network jitter moves those copies around, so a
+/// 60 Hz clock hands the newest copy to the pipeline. The pipeline then sees what a capture card sends: a steady
+/// 60 Hz signal that carries a 30 fps game twice per picture.
+final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
+    static let remotePlay = "com.playstation.RemotePlay"
+    static let prefPrefix = "window:"
+    static var remotePlayPref: String { prefPrefix + remotePlay }
+    /// The Remote Play stream is at most 1080p, so a larger copy only costs interpolation time.
+    let width = 1920, height = 1080
+    var onFrame: ((CVPixelBuffer, CMTime, CMTime) -> Void)?
+    var onStop: ((String) -> Void)?
+    private(set) var appName = ""
+    private(set) var crop = CGRect.zero
+    private var stream: SCStream?
+    private var windowID: CGWindowID = 0
+    private var windowFrame = CGRect.zero
+    private let samples = DispatchQueue(label: "window.samples", qos: .userInteractive)
+    private let ticks: DispatchQueue
+    private var timer: DispatchSourceTimer?
+    private let lock = NSLock()
+    private var latest: CVPixelBuffer?
+    private var nextTick = 0.0, tickCount = 0
+
+    init(deliveryQueue: DispatchQueue) { ticks = deliveryQueue }
+
+    /// "window:<bundle id or app name>" -> the target; nil for a capture device name.
+    static func target(fromPref pref: String) -> String? {
+        pref.hasPrefix(prefPrefix) ? String(pref.dropFirst(prefPrefix.count)) : nil
+    }
+
+    private static func matches(_ target: String, bundleID: String?, name: String?) -> Bool {
+        bundleID == target || (name.map { $0.localizedCaseInsensitiveContains(target) } ?? false)
+    }
+
+    /// Cheap check for the reconnect loop: does the app have a normal window now?
+    static func isAvailable(_ target: String) -> Bool {
+        let list = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.contains { w in
+            guard (w[kCGWindowLayer as String] as? Int) == 0, let pid = w[kCGWindowOwnerPID as String] as? pid_t,
+                  let b = w[kCGWindowBounds as String] as? [String: Double], (b["Width"] ?? 0) > 200 else { return false }
+            return matches(target, bundleID: NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+                           name: w[kCGWindowOwnerName as String] as? String)
+        }
+    }
+
+    /// The picture inside the window, in window points from the top left: the largest 16:9 area below the title bar.
+    static func videoRect(windowFrame f: CGRect) -> CGRect {
+        let fullscreen = NSScreen.screens.contains { abs($0.frame.width - f.width) < 2 && abs($0.frame.height - f.height) < 2 }
+        let top: CGFloat = fullscreen ? 0 : 28
+        let areaW = f.width, areaH = max(1, f.height - top)
+        let w = min(areaW, areaH * 16 / 9), h = w * 9 / 16
+        return CGRect(x: ((areaW - w) / 2).rounded(), y: (top + (areaH - h) / 2).rounded(), width: w.rounded(), height: h.rounded())
+    }
+
+    private func configuration() -> SCStreamConfiguration {
+        let c = SCStreamConfiguration()
+        c.width = width; c.height = height
+        c.sourceRect = crop
+        c.scalesToFit = true
+        c.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        c.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
+        c.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        c.queueDepth = 8          // the 60 Hz clock and the pipeline each hold copies for a while
+        c.showsCursor = false
+        c.ignoreShadowsSingleWindow = true
+        return c
+    }
+
+    /// Blocks up to a few seconds (window list, then stream start). Returns nil on success, else why it failed.
+    func start(target: String) -> String? {
+        let got = DispatchSemaphore(value: 0)
+        var content: SCShareableContent?, listError: Error?
+        SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) { c, e in content = c; listError = e; got.signal() }
+        guard got.wait(timeout: .now() + 5) == .success else { return "window list timed out" }
+        guard let content else { return "no permission: \(listError?.localizedDescription ?? "unknown")" }
+        let candidates = content.windows.filter {
+            $0.windowLayer == 0 && $0.frame.width > 200 && $0.frame.height > 150
+                && Self.matches(target, bundleID: $0.owningApplication?.bundleIdentifier, name: $0.owningApplication?.applicationName)
+        }
+        // Prefer a window on the current Space; among those, the largest.
+        guard let w = candidates.max(by: { ($0.isOnScreen ? 1 : 0, $0.frame.width * $0.frame.height) < ($1.isOnScreen ? 1 : 0, $1.frame.width * $1.frame.height) }) else {
+            return "no window"
+        }
+        appName = w.owningApplication?.applicationName ?? target
+        windowID = w.windowID; windowFrame = w.frame
+        crop = Self.videoRect(windowFrame: w.frame)
+        let s = SCStream(filter: SCContentFilter(desktopIndependentWindow: w), configuration: configuration(), delegate: self)
+        do { try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: samples) } catch { return "stream output: \(error.localizedDescription)" }
+        let started = DispatchSemaphore(value: 0)
+        var startError: Error?
+        s.startCapture { e in startError = e; started.signal() }
+        guard started.wait(timeout: .now() + 5) == .success else { return "capture start timed out" }
+        if let startError { return "capture start: \(startError.localizedDescription)" }
+        stream = s
+        startClock()
+        return nil
+    }
+
+    func stop() {
+        timer?.cancel(); timer = nil
+        stream?.stopCapture { _ in }
+        stream = nil
+        lock.lock(); latest = nil; lock.unlock()
+    }
+
+    private func startClock() {
+        let t = DispatchSource.makeTimerSource(flags: .strict, queue: ticks)
+        let period = 1.0 / 60.0
+        nextTick = CMTimeGetSeconds(hostNow())
+        t.schedule(deadline: .now(), repeating: .nanoseconds(16_666_667), leeway: .nanoseconds(0))
+        t.setEventHandler { [weak self] in
+            guard let self else { return }
+            let now = CMTimeGetSeconds(hostNow())
+            // Stamp the ideal tick, as a card stamps its own clock; after a stall, pick the cadence up again.
+            if now - nextTick > 0.05 { nextTick = now }
+            let pts = CMTime(seconds: nextTick, preferredTimescale: 1_000_000_000)
+            nextTick += period
+            tickCount += 1
+            if tickCount % 60 == 0 { followWindow() }
+            lock.lock(); let pb = latest; lock.unlock()
+            if let pb { onFrame?(pb, pts, hostNow()) }
+        }
+        timer = t
+        t.resume()
+    }
+
+    /// Keep the crop on the picture when the window is moved between full screen and a window, or resized.
+    private func followWindow() {
+        guard let stream, let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], windowID) as? [[String: Any]])?.first,
+              let b = info[kCGWindowBounds as String] as? [String: Double] else { return }
+        let f = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
+        guard abs(f.width - windowFrame.width) > 1 || abs(f.height - windowFrame.height) > 1 else { return }
+        windowFrame = f
+        crop = Self.videoRect(windowFrame: f)
+        stream.updateConfiguration(configuration()) { e in
+            Log.shared.line("window source: resized to \(Int(f.width))x\(Int(f.height)) pt, picture \(self.crop)" + (e.map { ", update failed: \($0.localizedDescription)" } ?? ""))
+        }
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, sb.isValid,
+              let info = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+              let raw = info.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
+              let pb = CMSampleBufferGetImageBuffer(sb) else { return }
+        lock.lock(); latest = pb; lock.unlock()
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        timer?.cancel(); timer = nil
+        onStop?(error.localizedDescription)
+    }
+}
+
 // MARK: - Built-in PS5 Hardware Tier Benchmark (4K / 2K / 1080p)
 
 enum HardwareBenchmark {
@@ -2721,6 +2879,9 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     private var sourceSize = ""
     private(set) var usingRawUSB = opts.rawUSB
     private var rawCapture: RawUVCCapture?
+    private var windowCapture: WindowCapture?
+    private var screenAccessAsked = false
+    var usingWindow: Bool { windowCapture != nil }
     private var switchingSource = false
 
     private func setupDisplayAndInterpolators(width: Int, height: Int) {
@@ -2765,6 +2926,7 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     }
 
     private func clearAVSession() {
+        windowCapture?.stop(); windowCapture = nil
         NotificationCenter.default.removeObserver(self, name: .AVCaptureDeviceWasDisconnected, object: nil)
         NotificationCenter.default.removeObserver(self, name: .AVCaptureSessionRuntimeError, object: session)
         if session.isRunning { session.stopRunning() }
@@ -3126,8 +3288,11 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         let mw = maxWidthPref
         let wantFps = targetFpsPref
         configLock.unlock()
+        if let target = WindowCapture.target(fromPref: devPref) { return startWindow(target) }
         let lookupName = !devPref.isEmpty ? devPref : ""
         guard let dev = preferredVideoDevice(lookupName) else {
+            // Auto, and no card: away from home, PS Remote Play is the picture.
+            if devPref.isEmpty && WindowCapture.isAvailable(WindowCapture.remotePlay) { return startWindow(WindowCapture.remotePlay) }
             Log.shared.line("no matching video device; have: \(videoDevices().map(\.localizedName))")
             return false
         }
@@ -3228,16 +3393,57 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         return true
     }
 
+    private func startWindow(_ target: String) -> Bool {
+        clearAVSession()
+        let wc = WindowCapture(deliveryQueue: captureQueue)
+        wc.onFrame = { [weak self] pb, pts, arrival in self?.deliverFrame(pb, pts: pts, arrival: arrival) }
+        wc.onStop = { [weak self] why in
+            DispatchQueue.main.async {
+                guard let self, self.windowCapture === wc else { return }
+                Log.shared.line("window source stopped: \(why)")
+                self.windowCapture?.stop(); self.windowCapture = nil
+                self.notifyStreamActive(false)
+                self.onStatus?(tr("Remote Play 窗口已关闭，等待…", "Remote Play window closed. Waiting…"))
+                self.scheduleReconnectLoop()
+            }
+        }
+        if let why = wc.start(target: target) {
+            Log.shared.line("window source \(target) unavailable: \(why)")
+            if why.hasPrefix("no permission") && !screenAccessAsked {
+                screenAccessAsked = true    // the reconnect loop retries every 1.5 s: open System Settings once
+                DispatchQueue.main.async {
+                    self.onStatus?(tr("需要屏幕录制权限：在系统设置里允许 Macap，再重新打开", "Macap needs Screen Recording access. Allow it in System Settings, then reopen Macap"))
+                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+                }
+            }
+            return false
+        }
+        windowCapture = wc
+        deviceName = wc.appName
+        sourceSize = "\(wc.width)x\(wc.height)"
+        setActiveSourceFps(60)
+        Log.shared.line("device: \(wc.appName) window (ScreenCaptureKit, picture \(wc.crop) pt) format: \(sourceSize) 420v interp: \(opts.interpolate)")
+        setupDisplayAndInterpolators(width: wc.width, height: wc.height)
+        notifyStreamActive(true)
+        return true
+    }
+
+    /// Something to start from: a capture device, or the window the preference names (Auto: Remote Play).
+    private func sourceAvailable(_ pref: String) -> Bool {
+        if let target = WindowCapture.target(fromPref: pref) { return WindowCapture.isAvailable(target) }
+        return preferredVideoDevice(pref) != nil || (pref.isEmpty && WindowCapture.isAvailable(WindowCapture.remotePlay))
+    }
+
     private func scheduleReconnectLoop() {
         guard reconnectTimer == nil else { return }
         reconnectTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] t in
             guard let self else { t.invalidate(); return }
             let wantRaw = Prefs.enabled ? (UserDefaults.standard.object(forKey: "pref.rawUSB") as? Bool ?? self.usingRawUSB) : self.usingRawUSB
             let pref = self.currentDevicePref
-            guard preferredVideoDevice(pref) != nil else { return }
+            guard self.sourceAvailable(pref) else { return }
             t.invalidate(); self.reconnectTimer = nil
             self.resetCaptureAndTiming()
-            if wantRaw && pref.isEmpty { self.usingRawUSB = true }
+            if wantRaw && pref.isEmpty && preferredVideoDevice("") != nil { self.usingRawUSB = true }
             if self.start() {
                 Log.shared.line("reconnected")
                 self.onStatus?(tr("已连接（%@）", "Connected (%@)", self.sourceSize))
@@ -4874,22 +5080,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                                   tr("默认。", "Default."),
                                   tr("最响。声音大时可能破音。", "Loudest. Loud scenes may clip.")])),
             MenuItem(title: tr("输入", "Input"), symbol: "cable.connector",
-                     options: { [tr("自动", "Auto")] + videoDevices().map(\.localizedName) + [tr("重新查找", "Rescan")] },
+                     options: { [tr("自动", "Auto")] + videoDevices().map(\.localizedName) + [tr("PS Remote Play 窗口", "PS Remote Play Window"), tr("重新查找", "Rescan")] },
                      current: {
                          let pref = p.currentDevicePref
                          guard !pref.isEmpty else { return 0 }
-                         return videoDevices().firstIndex { $0.localizedName.localizedCaseInsensitiveContains(pref) }.map { $0 + 1 } ?? 0
+                         let devs = videoDevices()
+                         if pref == WindowCapture.remotePlayPref { return devs.count + 1 }
+                         return devs.firstIndex { $0.localizedName.localizedCaseInsensitiveContains(pref) }.map { $0 + 1 } ?? 0
                      },
                      apply: { [unowned self] i in
                          let devs = videoDevices()
                          if i == 0 { p.selectVideoDevice("") }
                          else if i <= devs.count { p.selectVideoDevice(devs[i - 1].localizedName) }
+                         else if i == devs.count + 1 { p.selectVideoDevice(WindowCapture.remotePlayPref) }
                          else { self.refreshDevices() }
                      },
                      note: { i in
                          let devs = videoDevices()
-                         if i == 0 { return tr("自动找采集卡。PS5 要关闭 HDCP，否则黑屏。", "Finds the capture card. Turn off HDCP on the PS5, or the picture stays black.") }
+                         if i == 0 { return tr("自动找采集卡；没有采集卡时用 PS Remote Play 窗口。PS5 要关闭 HDCP，否则黑屏。", "Finds the capture card, or the PS Remote Play window when there is no card. Turn off HDCP on the PS5, or the picture stays black.") }
                          if i <= devs.count { return devs[i - 1].deviceType == .external ? tr("只用这台设备。", "Use only this device.") : tr("只用这台设备。它不是采集卡。", "Use only this device. It is not a capture card.") }
+                         if i == devs.count + 1 { return tr("不在家时用：补 PS Remote Play 的画面。需要屏幕录制权限。画质和延迟不如采集卡。", "For play away from home: interpolates the PS Remote Play picture. Needs Screen Recording access. Picture and delay are worse than a capture card.") }
                          return tr("重新查找设备。", "Look for devices again.")
                      }),
             MenuItem(title: tr("屏幕", "Display"), symbol: "display",
@@ -5129,6 +5339,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             let on = !curDevPref.isEmpty && d.localizedName.localizedCaseInsensitiveContains(curDevPref)
             addItem(d.localizedName, #selector(menuSelectDevice(_:)), on: on, to: menu).representedObject = d.localizedName
         }
+        addItem(tr("PS Remote Play 窗口", "PS Remote Play Window"), #selector(menuSelectDevice(_:)), on: curDevPref == WindowCapture.remotePlayPref, to: menu)
+            .representedObject = WindowCapture.remotePlayPref
         menu.addItem(.separator())
         addItem(tr("USB 直读", "Raw USB"), #selector(menuToggleRawUSB(_:)), key: "u", on: pipeline.usingRawUSB, to: menu)
         let helperInstalled = RawUVCCapture.verifyHelperBinary(RawUVCCapture.installedHelperPath).ok

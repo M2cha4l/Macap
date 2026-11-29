@@ -93,7 +93,6 @@
 "Loudest. Loud scenes may clip." = "सबसे ऊँची आवाज़। ऊँची आवाज़ वाले सीन में आवाज़ फट सकती है।";
 "Input" = "इनपुट";
 "Rescan" = "फिर से खोजें";
-"Finds the capture card. Turn off HDCP on the PS5, or the picture stays black." = "कैप्चर कार्ड अपने आप खोजता है। PS5 पर HDCP बंद करें, वरना पिक्चर काली रहेगी।";
 "Use only this device." = "सिर्फ़ यह डिवाइस इस्तेमाल करें।";
 "Use only this device. It is not a capture card." = "सिर्फ़ यह डिवाइस इस्तेमाल करें। यह कैप्चर कार्ड नहीं है।";
 "Look for devices again." = "डिवाइस फिर से खोजें।";
@@ -158,3 +157,8 @@
 "Press P for settings" = "सेटिंग्स के लिए P दबाएँ";
 "Or move the mouse to show the Settings button" = "या सेटिंग्स बटन देखने के लिए माउस हिलाएँ";
 "%.0f Hz signal · %.0f fps new · %.0f ms" = "%.0f Hz सिग्नल · %.0f fps नए · %.0f ms";
+"Remote Play window closed. Waiting…" = "Remote Play विंडो बंद हो गई। इंतज़ार…";
+"Macap needs Screen Recording access. Allow it in System Settings, then reopen Macap" = "Macap को Screen Recording की अनुमति चाहिए। System Settings में अनुमति दें, फिर Macap दोबारा खोलें";
+"PS Remote Play Window" = "PS Remote Play विंडो";
+"Finds the capture card, or the PS Remote Play window when there is no card. Turn off HDCP on the PS5, or the picture stays black." = "कैप्चर कार्ड ढूँढता है; कार्ड न हो तो PS Remote Play विंडो लेता है। PS5 पर HDCP बंद करें, वरना तस्वीर काली रहेगी।";
+"For play away from home: interpolates the PS Remote Play picture. Needs Screen Recording access. Picture and delay are worse than a capture card." = "घर से बाहर खेलने के लिए: PS Remote Play की तस्वीर में फ़्रेम जोड़ता है। Screen Recording की अनुमति चाहिए। तस्वीर और देरी कैप्चर कार्ड से खराब हैं।";
