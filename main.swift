@@ -78,6 +78,7 @@ struct Options {
     var sharpnessExplicit = false
     var fullscreen = false   // --fullscreen: start directly in borderless fullscreen mode
     var upscale = UpscaleMode.off
+    var upscaleExplicit = false
     var openMenu = false     // --open-menu: open the card-row menu right after launch (screenshots, timing)
 }
 
@@ -92,6 +93,7 @@ enum Prefs {
     }()
     private static var ud: UserDefaults { .standard }
     static func saveMode(_ raw: Int) { guard enabled else { return }; ud.set(raw, forKey: "pref.mode") }
+    static func saveUpscale(_ m: UpscaleMode) { guard enabled else { return }; ud.set(m.rawValue, forKey: "pref.upscale") }
     static func saveSharpness(_ v: Float) { guard enabled else { return }; ud.set(Double(v), forKey: "pref.sharpness") }
     static func saveMaxWidth(_ w: Int) { guard enabled else { return }; ud.set(w, forKey: "pref.maxWidth") }
     static func saveDevice(_ name: String) { guard enabled else { return }; ud.set(name, forKey: "pref.device") }
@@ -203,7 +205,7 @@ func parseOptions() -> Options {
         case "--fullscreen": o.fullscreen = true
         case "--open-menu": o.openMenu = true
         case "--lang": if let l = Lang(rawValue: it.next() ?? "") { Lang.current = l }
-        case "--upscale": o.upscale = UpscaleMode(rawValue: it.next() ?? "") ?? .off
+        case "--upscale": o.upscale = UpscaleMode(rawValue: it.next() ?? "") ?? .off; o.upscaleExplicit = true
         case "--grid":
             let v = (0..<6).map { _ in Int(it.next() ?? "") ?? 0 }
             if v.allSatisfy({ $0 > 0 }) { o.grid = Grid(cols: v[0], rows: v[1], tileW: v[2], tileH: v[3], overlapX: v[4], overlapY: v[5]); o.tiles = v[0] * v[1]; o.modeExplicit = true }
@@ -228,6 +230,9 @@ func parseOptions() -> Options {
         }
         if !o.sharpnessExplicit, ud.object(forKey: "pref.sharpness") != nil {
             o.sharpness = min(1.0, max(0.0, ud.double(forKey: "pref.sharpness")))
+        }
+        if !o.upscaleExplicit, let u = ud.string(forKey: "pref.upscale").flatMap(UpscaleMode.init) {
+            o.upscale = u
         }
         if !o.maxWidthExplicit, ud.object(forKey: "pref.maxWidth") != nil {
             o.maxWidth = max(0, ud.integer(forKey: "pref.maxWidth"))
@@ -3597,6 +3602,7 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     func toggleUpscale() {
         let m: UpscaleMode = upscaler.mode == .off ? .metalfx : .off
         upscaler.mode = m
+        Prefs.saveUpscale(m)
         Log.shared.line("upscale: \(m.rawValue)")
         DispatchQueue.main.async { self.onStatus?("MetalFX: " + (m == .off ? tr("关", "Off") : tr("开", "On")) + "\u{3000}\u{3000}" + tr("按 X 切换", "Press X to switch")) }
     }

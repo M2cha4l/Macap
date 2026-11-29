@@ -37,8 +37,7 @@ Domain `io.github.m2cha4l.macap`. Quit Macap first, then for example `defaults w
 | `pref.device` | "" = auto, a device name, or `window:com.playstation.RemotePlay` |
 | `pref.audio` | "auto" on, "" off; `pref.audioGainDb` 0, 12, 20, 26 |
 | `pref.language` | en, zh, hi, es, ar, fr, ja |
-
-MetalFX is not saved; the user presses `X` after each start.
+| `pref.upscale` | "metalfx" or "off" (versions after 1.0.2; in 1.0.2 MetalFX is not saved and the user presses `X` after each start) |
 
 ## Keys
 
