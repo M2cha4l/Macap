@@ -507,6 +507,28 @@ inline CatmullSample sampleCatmullRom5Tap(
     return out;
 }
 
+/// 0..1: within 2 px of `pos` both originals hold the same pixel and the area has contrast, i.e. a HUD element that does
+/// not move. The 2 px reach covers the element's see-through rim, which changes with the scene behind it.
+inline float rifeStillOverlayAt(texture2d<half, access::sample> a, texture2d<half, access::sample> b, float2 pos) {
+    int w = int(b.get_width()), h = int(b.get_height());
+    int2 p = clamp(int2(floor(pos)), int2(0), int2(w - 1, h - 1));
+    const int2 near[5] = { int2(0, 0), int2(-2, 0), int2(2, 0), int2(0, -2), int2(0, 2) };
+    bool still = false;
+    for (int k = 0; k < 5 && !still; k++) {
+        uint2 q = uint2(clamp(p + near[k], int2(0), int2(w - 1, h - 1)));
+        float3 d = abs(float3(a.read(q).rgb) - float3(b.read(q).rgb));
+        still = max(d.r, max(d.g, d.b)) <= 3.5f / 255.0f;
+    }
+    if (!still) return 0.0f;
+    float lo = 1.0f, hi = 0.0f;
+    const int2 arms[5] = { int2(0, 0), int2(-4, 0), int2(4, 0), int2(0, -4), int2(0, 4) };
+    for (int k = 0; k < 5; k++) {
+        float yq = rifeBt709Luma(float3(b.read(uint2(clamp(p + arms[k], int2(0), int2(w - 1, h - 1)))).rgb));
+        lo = min(lo, yq); hi = max(hi, yq);
+    }
+    return clamp((hi - lo - 28.0f / 255.0f) / (20.0f / 255.0f), 0.0f, 1.0f);
+}
+
 /// Single-pass fused 2x2 edge-guided flow/mask upsample + backward warp + blend + optional UI/subtitle
 /// still-pixel protection + cropped BGRA writeout.
 kernel void rifeEdgeGuidedWarpBlendCropped(
@@ -636,6 +658,15 @@ kernel void rifeEdgeGuidedWarpBlendCropped(
     CatmullSample s0 = sampleCatmullRom5Tap(src0, s, center + fFinal.xy);
     CatmullSample s1 = sampleCatmullRom5Tap(src1, s, center + fFinal.zw);
     float m = 1.0f / (1.0f + exp(-mFinal));
+    // The flow follows the scene, so where the scene moves under a HUD element that stays put (compass marker,
+    // its bar), one side samples the element and drags a see-through copy of it into the moving scene. Take that
+    // pixel from the other side; the element itself is put back where it belongs by the still protection above.
+    if (protectStillFlag != 0u && max(length(fFinal.xy), length(fFinal.zw)) > 1.5f) {
+        float o0 = rifeStillOverlayAt(src0, src1, center + fFinal.xy);
+        float o1 = rifeStillOverlayAt(src0, src1, center + fFinal.zw);
+        if (o0 > o1) m *= 1.0f - (o0 - o1);
+        else if (o1 > o0) m = 1.0f - (1.0f - m) * (1.0f - (o1 - o0));
+    }
     float3 blendedF = s0.cr * m + s1.cr * (1.0f - m);
 
     // Recover fine micro-texture when sub-pixel flow phase difference partially cancels grass/brick ripples

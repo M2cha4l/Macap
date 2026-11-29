@@ -86,7 +86,7 @@ enum UpscaleMode: String { case off, metalfx }
 enum Prefs {
     static let enabled: Bool = {
         let args = CommandLine.arguments
-        if args.contains("--selftest") || args.contains("--list") || args.contains("--file") { return false }
+        if args.contains("--selftest") || args.contains("--list") || args.contains("--file") || args.contains("--replay") { return false }
         if ProcessInfo.processInfo.environment["CI_HEADLESS"] == "1" { return false }
         return true
     }()
@@ -2748,6 +2748,58 @@ enum HardwareBenchmark {
 if opts.selftest {
     exit(RawUVCCapture.runSelfTest() ? 0 : 1)
 }
+
+// MARK: - Offline replay of saved samples
+
+/// `--replay <sample dir>... --out <dir> [--rife fast|medium|balanced]`: runs the engine over saved 1 s samples and writes,
+/// for every pair of consecutive pictures, both originals and the generated one, then the engine time.
+func runReplay() -> Bool {
+    let args = CommandLine.arguments
+    guard let at = args.firstIndex(of: "--replay") else { return false }
+    let dirs = args[(at + 1)...].prefix { !$0.hasPrefix("--") }
+    let out = args.firstIndex(of: "--out").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? NSTemporaryDirectory()
+    let tier = RifeQualityTier(rawValue: opts.rife.isEmpty ? "medium" : opts.rife) ?? .medium
+    try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+    struct Meta: Decodable { var width: Int; var height: Int; var frameBytes: Int; var frameCount: Int; var pixelFormat: String }
+    var engineMs: [Double] = []
+    var engines: [String: RifeEngine] = [:]
+    for dir in dirs {
+        guard let m = try? JSONDecoder().decode(Meta.self, from: Data(contentsOf: URL(fileURLWithPath: dir + "/meta.json"))),
+              let data = try? Data(contentsOf: URL(fileURLWithPath: dir + "/frames.nv12")),
+              let engine = engines["\(m.width)x\(m.height)"] ?? RifeEngine(width: m.width, height: m.height, tier: tier) else { print("skip \(dir)"); continue }
+        let warm = engines.isEmpty
+        engines["\(m.width)x\(m.height)"] = engine
+        let name = (dir as NSString).lastPathComponent
+        var prev: CVPixelBuffer?
+        for k in 0..<m.frameCount {
+            var pb: CVPixelBuffer?
+            let ost: OSType = m.pixelFormat == "420f" ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            CVPixelBufferCreate(nil, m.width, m.height, ost, [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] as CFDictionary, &pb)
+            guard let pb else { continue }
+            CVPixelBufferLockBaseAddress(pb, [])
+            data.withUnsafeBytes { raw in
+                let src = raw.baseAddress! + k * m.frameBytes
+                let y = CVPixelBufferGetBaseAddressOfPlane(pb, 0)!, uv = CVPixelBufferGetBaseAddressOfPlane(pb, 1)!
+                let yb = CVPixelBufferGetBytesPerRowOfPlane(pb, 0), ub = CVPixelBufferGetBytesPerRowOfPlane(pb, 1)
+                for r in 0..<m.height { memcpy(y + r * yb, src + r * m.width, m.width) }
+                for r in 0..<(m.height / 2) { memcpy(uv + r * ub, src + m.width * m.height + r * m.width, m.width) }
+            }
+            CVPixelBufferUnlockBaseAddress(pb, [])
+            guard let r = engine.stepFused(source: pb, consecutive: k > 0, timesteps: nil, gpuProtect: opts.protectStill) else { continue }
+            if k > 0 && !warm { engineMs.append(engine.lastEngineMs) }
+            if let p = prev, let mid = r.mids.first {
+                let base = "\(out)/\(name)_\(k)"
+                savePNG(p, base + "_a.png"); savePNG(mid, base + "_mid.png"); savePNG(r.currBGRA, base + "_b.png")
+            }
+            prev = r.currBGRA
+        }
+    }
+    if !engineMs.isEmpty { print(String(format: "engine p50 %.2f p95 %.2f ms over %d pictures", percentile(engineMs, 0.5), percentile(engineMs, 0.95), engineMs.count)) }
+    return true
+}
+
+if runReplay() { exit(0) }
+
 
 // MARK: - Pipeline
 
