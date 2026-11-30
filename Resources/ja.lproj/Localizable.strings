@@ -1,6 +1,4 @@
 "Passthrough" = "パススルー";
-"System (720p)" = "システム補間（720p）";
-"System (tiled)" = "システム補間（タイル）";
 "Fast" = "高速";
 "Quality" = "画質";
 "Balanced" = "バランス";
@@ -162,3 +160,13 @@
 "PS Remote Play Window" = "PS Remote Play ウィンドウ";
 "Finds the capture card, or the PS Remote Play window when there is no card. Turn off HDCP on the PS5, or the picture stays black." = "キャプチャカードを自動で探します。カードがないときは PS Remote Play のウィンドウを使います。PS5 の HDCP をオフにしないと、映像が黒いままです。";
 "For play away from home: interpolates the PS Remote Play picture. Needs Screen Recording access. Picture and delay are worse than a capture card." = "外出先で使います。PS Remote Play の映像を補間します。画面収録の許可が必要です。画質と遅延はキャプチャカードより劣ります。";
+"Keep HUD Original (GTA)" = "HUD を補間しない（GTA）";
+"HUD interpolated" = "HUD を補間します";
+"HUD kept original (GTA): minimap, compass, button prompts" = "HUD は元の映像のまま（GTA）：ミニマップ、コンパス、ボタン表示";
+"Interpolates the whole picture at 720p. Fastest, softest picture." = "画面全体を 720p で補間します。最も速く、画質は最も柔らかいです。";
+"Interpolates 4 tiles at about 2.5K. Recommended, with 2K resolution." = "4 つのタイルに分けて約 2.5K で補間します。おすすめ。解像度は 2K と組み合わせます。";
+"Interpolates 9 tiles at about 3K. Needs 4K resolution and a faster Mac." = "9 つのタイルに分けて約 3K で補間します。4K 解像度と、より速い Mac が必要です。";
+"The benchmark times RIFE only; for system interpolation see the stats bar (H)" = "ベンチマークは RIFE だけを測ります。システム補間は統計バー（H）を見てください";
+"Sharp" = "シャープ";
+"Interpolates 9 small tiles at about 2.75K. A little sharper than Balanced, less headroom." = "9 つの小さなタイルに分けて約 2.75K で補間します。バランスより少し細かく、余裕は小さめです。";
+"Press 1–5 to switch" = "1–5 で切り替え";

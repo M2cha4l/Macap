@@ -12,6 +12,7 @@ import CoreMedia
 import CoreVideo
 import VideoToolbox
 import RifeMetal
+import RifeMetalCore
 import CoreImage
 import Darwin.Mach
 import IOSurface
@@ -79,20 +80,35 @@ struct Options {
     var fullscreen = false   // --fullscreen: start directly in borderless fullscreen mode
     var upscale = UpscaleMode.off
     var upscaleExplicit = false
+    var uiRegions = UIRegions.off
+    var uiRegionsExplicit = false
     var openMenu = false     // --open-menu: open the card-row menu right after launch (screenshots, timing)
 }
 
 enum UpscaleMode: String { case off, metalfx }
 
+/// HUD areas that stay where they are, left to the original picture so they do not flicker. Rects are (x0, y0, x1, y1)
+/// fractions of a 16:9 picture, measured on GTA VI: minimap, compass, button prompts.
+enum UIRegions: String {
+    case off = "", gta
+    var rects: [SIMD4<Float>] {
+        switch self {
+        case .off: return []
+        case .gta: return [SIMD4(0.000, 0.770, 0.185, 0.995), SIMD4(0.300, 0.000, 0.700, 0.065), SIMD4(0.860, 0.880, 0.995, 0.990)]
+        }
+    }
+}
+
 enum Prefs {
     static let enabled: Bool = {
         let args = CommandLine.arguments
-        if args.contains("--selftest") || args.contains("--list") || args.contains("--file") || args.contains("--replay") { return false }
+        if args.contains("--selftest") || args.contains("--list") || args.contains("--file") || args.contains("--replay") || args.contains("--soak") { return false }
         if ProcessInfo.processInfo.environment["CI_HEADLESS"] == "1" { return false }
         return true
     }()
     private static var ud: UserDefaults { .standard }
     static func saveMode(_ raw: Int) { guard enabled else { return }; ud.set(raw, forKey: "pref.mode") }
+    static func saveUIRegions(_ r: UIRegions) { guard enabled else { return }; ud.set(r.rawValue, forKey: "pref.uiRegions") }
     static func saveUpscale(_ m: UpscaleMode) { guard enabled else { return }; ud.set(m.rawValue, forKey: "pref.upscale") }
     static func saveSharpness(_ v: Float) { guard enabled else { return }; ud.set(Double(v), forKey: "pref.sharpness") }
     static func saveMaxWidth(_ w: Int) { guard enabled else { return }; ud.set(w, forKey: "pref.maxWidth") }
@@ -206,6 +222,7 @@ func parseOptions() -> Options {
         case "--open-menu": o.openMenu = true
         case "--lang": if let l = Lang(rawValue: it.next() ?? "") { Lang.current = l }
         case "--upscale": o.upscale = UpscaleMode(rawValue: it.next() ?? "") ?? .off; o.upscaleExplicit = true
+        case "--ui-regions": o.uiRegions = UIRegions(rawValue: it.next() ?? "") ?? .off; o.uiRegionsExplicit = true
         case "--grid":
             let v = (0..<6).map { _ in Int(it.next() ?? "") ?? 0 }
             if v.allSatisfy({ $0 > 0 }) { o.grid = Grid(cols: v[0], rows: v[1], tileW: v[2], tileH: v[3], overlapX: v[4], overlapY: v[5]); o.tiles = v[0] * v[1]; o.modeExplicit = true }
@@ -220,7 +237,7 @@ func parseOptions() -> Options {
         }
         if !o.modeExplicit {
             let savedMode = ud.integer(forKey: "pref.mode")
-            o.initialModeOverride = (1...6).contains(savedMode) ? savedMode : 6 // Mode.rifeMedium (4.5 tier) out of the box
+            o.initialModeOverride = (1...8).contains(savedMode) ? savedMode : 3 // Balanced out of the box
         }
         if !o.audioExplicit {
             o.audio = (ud.object(forKey: "pref.audio") as? String) ?? "auto"
@@ -230,6 +247,9 @@ func parseOptions() -> Options {
         }
         if !o.sharpnessExplicit, ud.object(forKey: "pref.sharpness") != nil {
             o.sharpness = min(1.0, max(0.0, ud.double(forKey: "pref.sharpness")))
+        }
+        if !o.uiRegionsExplicit, let r = ud.string(forKey: "pref.uiRegions").flatMap(UIRegions.init) {
+            o.uiRegions = r
         }
         if !o.upscaleExplicit, let u = ud.string(forKey: "pref.upscale").flatMap(UpscaleMode.init) {
             o.upscale = u
@@ -331,7 +351,7 @@ func fourCC(_ v: OSType) -> String {
     return String(bytes: b, encoding: .ascii) ?? "\(v)"
 }
 
-if !opts.list && !opts.selftest { Log.shared.open(opts.log) }
+if !opts.list && !opts.selftest && !CommandLine.arguments.contains("--replay") && !CommandLine.arguments.contains("--soak") { Log.shared.open(opts.log) }   // replay must not rotate the running app's log
 
 // Experiment (--gpu-awake). Measured outside the app: with the GPU idle ~25 ms between pictures the motion
 // network takes 7-8 ms and wobbles; with the GPU kept busy by a trivial copy it takes 3-5 ms and is steady.
@@ -610,6 +630,7 @@ struct Grid {
     var workH: Int { rows * tileH - (rows - 1) * overlapY }
     static let k2 = Grid()                                                              // 2496 x 1404
     static let k3 = Grid(cols: 3, rows: 3, tileW: 1120, tileH: 632, overlapX: 80, overlapY: 48)   // 3200 x 1800
+    static let k3s = Grid(cols: 3, rows: 3, tileW: 960, tileH: 540, overlapX: 64, overlapY: 36)   // 2752 x 1548
 }
 
 /// The system engine accepts about 1280x720 per pass on macOS 26. Overlapping tiles
@@ -990,6 +1011,15 @@ final class AudioDelay: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
 
 // MARK: - Modes
 
+/// Motion size Fast uses. A Mac with headroom at 4K can take a finer one: `defaults write io.github.m2cha4l.macap
+/// pref.fastTier fast4K15` (1024x576 at 4K) or `fast4K27` (1152x640); `--fast-tier <tier>` for one run.
+let fastTier: RifeQualityTier = {
+    let args = CommandLine.arguments
+    let raw = args.firstIndex(of: "--fast-tier").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+        ?? (Prefs.enabled ? UserDefaults.standard.string(forKey: "pref.fastTier") : nil)
+    return raw.flatMap(RifeQualityTier.init) ?? .fast
+}()
+
 enum Mode: Int {
     case pass = 1      // show frames as they arrive
     case single = 2    // 30 -> 60, generated frames computed at 720p
@@ -997,12 +1027,28 @@ enum Mode: Int {
     case rifeFast = 4      // 30 -> 60 on the GPU, whole frame at capture size, motion estimated at 1/4 size
     case rifeBalanced = 5  // same, motion estimated at 1/2 size
     case rifeMedium = 6    // "4.5 tier": motion estimated at 1/3 size (1280x768 at 4K), full 4K warp+blend
-    /// Number keys in menu order. The raw values stay as they were: saved settings and --mode use them.
-    static let byKey: [Mode] = [.pass, .rifeFast, .rifeMedium, .rifeBalanced, .single, .tiled]
-    var key: Int { Mode.byKey.firstIndex(of: self)! + 1 }
+    case tiledHigh = 7     // 30 -> 60, 3x3 tiles, everything at ~3K (3200x1800); wants a 4K capture and a fast Mac
+    case tiledMid = 8      // 30 -> 60, 3x3 small tiles at 2752x1548: a little more detail than a 2K capture holds
+    /// The system engine keeps the player's character whole when the camera turns fast (RIFE tears it and drags the
+    /// background into it), so it is the only interpolation offered where it exists. RIFE remains for macOS 14-25.
+    static let systemAvailable: Bool = {
+        if #available(macOS 26.0, *) { return VTLowLatencyFrameInterpolationConfiguration.isSupported }
+        return false
+    }()
+    /// Number keys and menus, in order. The raw values stay as they were: saved settings and --mode use them.
+    static let byKey: [Mode] = systemAvailable ? [.pass, .single, .tiled, .tiledMid, .tiledHigh] : [.pass, .rifeFast, .rifeMedium, .rifeBalanced]
+    var key: Int { (Mode.byKey.firstIndex(of: self) ?? -1) + 1 }
+    var isTiled: Bool { self == .tiled || self == .tiledMid || self == .tiledHigh }
+    var grid: Grid {
+        switch self {
+        case .tiledMid: return .k3s
+        case .tiledHigh: return .k3
+        default: return opts.grid ?? (opts.tiles == 9 ? .k3 : .k2)
+        }
+    }
     var rifeTier: RifeQualityTier? {
         switch self {
-        case .rifeFast: return .fast
+        case .rifeFast: return fastTier
         case .rifeMedium: return .medium
         case .rifeBalanced: return .balanced
         default: return nil
@@ -1011,11 +1057,13 @@ enum Mode: Int {
     var title: String {
         switch self {
         case .pass: return tr("直通", "Passthrough")
-        case .single: return tr("系统补帧（720p）", "System (720p)")
-        case .tiled: return tr("系统补帧（分块）", "System (tiled)")
-        case .rifeFast: return tr("快速", "Fast")
-        case .rifeBalanced: return tr("画质", "Quality")
-        case .rifeMedium: return tr("均衡", "Balanced")
+        case .single: return tr("快速", "Fast")
+        case .tiled: return tr("均衡", "Balanced")
+        case .tiledMid: return tr("清晰", "Sharp")
+        case .tiledHigh: return tr("画质", "Quality")
+        case .rifeFast: return Mode.systemAvailable ? "RIFE " + tr("快速", "Fast") : tr("快速", "Fast")
+        case .rifeBalanced: return Mode.systemAvailable ? "RIFE " + tr("画质", "Quality") : tr("画质", "Quality")
+        case .rifeMedium: return Mode.systemAvailable ? "RIFE " + tr("均衡", "Balanced") : tr("均衡", "Balanced")
         }
     }
 }
@@ -1426,6 +1474,8 @@ final class RifeEngine {
     private(set) var lastConvertMs = 0.0, lastEngineMs = 0.0
     /// Every picture of the current report period (the "last" values above are one sample per second and can mislead).
     var convertSamples: [Double] = [], engineSamples: [Double] = []
+    /// Per picture: time waiting for the GPU; engine minus wait is CPU encoding.
+    var waitSamples: [Double] = []
 
     init?(width: Int, height: Int, tier: RifeQualityTier) {
         do {
@@ -1490,6 +1540,10 @@ final class RifeEngine {
         do { return try stream.push(frame, timesteps: timesteps) } catch { Log.shared.line("rife error: \(error)"); stream.reset(); return [] }
     }
     func reset() { stream.reset() }
+    var uiRects: [SIMD4<Float>] {
+        get { stream.uiRects }
+        set { stream.uiRects = newValue }
+    }
     /// Midpoint between the previously pushed frame and this one; nil on the first frame after a reset.
     func push(_ frame: CVPixelBuffer) -> CVPixelBuffer? {
         let t0 = CACurrentMediaTime(); defer { lastEngineMs = (CACurrentMediaTime() - t0) * 1000; engineSamples.append(lastEngineMs) }
@@ -1527,7 +1581,11 @@ final class RifeEngine {
         if !consecutive { stream.reset() }
 
         let t0 = CACurrentMediaTime()
-        defer { lastEngineMs = (CACurrentMediaTime() - t0) * 1000; engineSamples.append(lastEngineMs) }
+        EngineClock.waitMs = 0
+        defer {
+            lastEngineMs = (CACurrentMediaTime() - t0) * 1000; engineSamples.append(lastEngineMs)
+            waitSamples.append(EngineClock.waitMs)
+        }
 
         do {
             if let ts = timesteps, !ts.isEmpty {
@@ -2757,14 +2815,16 @@ if opts.selftest {
 // MARK: - Offline replay of saved samples
 
 /// `--replay <sample dir>... --out <dir> [--rife fast|medium|balanced]`: runs the engine over saved 1 s samples and writes,
-/// for every pair of consecutive pictures, both originals and the generated one, then the engine time.
+/// for every pair of consecutive pictures, both originals and the generated one, then the engine time. Without --out it
+/// only times the engine.
 func runReplay() -> Bool {
     let args = CommandLine.arguments
     guard let at = args.firstIndex(of: "--replay") else { return false }
     let dirs = args[(at + 1)...].prefix { !$0.hasPrefix("--") }
-    let out = args.firstIndex(of: "--out").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? NSTemporaryDirectory()
+    let out = args.firstIndex(of: "--out").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }   // nil: time only
+    if args.contains("--system") { runSystemReplay(dirs, out); return true }
     let tier = RifeQualityTier(rawValue: opts.rife.isEmpty ? "medium" : opts.rife) ?? .medium
-    try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+    if let out { try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true) }
     struct Meta: Decodable { var width: Int; var height: Int; var frameBytes: Int; var frameCount: Int; var pixelFormat: String }
     var engineMs: [Double] = []
     var engines: [String: RifeEngine] = [:]
@@ -2772,6 +2832,7 @@ func runReplay() -> Bool {
         guard let m = try? JSONDecoder().decode(Meta.self, from: Data(contentsOf: URL(fileURLWithPath: dir + "/meta.json"))),
               let data = try? Data(contentsOf: URL(fileURLWithPath: dir + "/frames.nv12")),
               let engine = engines["\(m.width)x\(m.height)"] ?? RifeEngine(width: m.width, height: m.height, tier: tier) else { print("skip \(dir)"); continue }
+        engine.uiRects = opts.uiRegions.rects
         let warm = engines.isEmpty
         engines["\(m.width)x\(m.height)"] = engine
         let name = (dir as NSString).lastPathComponent
@@ -2792,7 +2853,7 @@ func runReplay() -> Bool {
             CVPixelBufferUnlockBaseAddress(pb, [])
             guard let r = engine.stepFused(source: pb, consecutive: k > 0, timesteps: nil, gpuProtect: opts.protectStill) else { continue }
             if k > 0 && !warm { engineMs.append(engine.lastEngineMs) }
-            if let p = prev, let mid = r.mids.first {
+            if let out, let p = prev, let mid = r.mids.first {
                 let base = "\(out)/\(name)_\(k)"
                 savePNG(p, base + "_a.png"); savePNG(mid, base + "_mid.png"); savePNG(r.currBGRA, base + "_b.png")
             }
@@ -2800,10 +2861,127 @@ func runReplay() -> Bool {
         }
     }
     if !engineMs.isEmpty { print(String(format: "engine p50 %.2f p95 %.2f ms over %d pictures", percentile(engineMs, 0.5), percentile(engineMs, 0.95), engineMs.count)) }
+    for e in engines.values where !e.waitSamples.isEmpty {
+        let cpu = zip(e.engineSamples, e.waitSamples).map { $0 - $1 }
+        print(String(format: "split: cpu encode p50 %.2f | gpu wait p50 %.2f ms", percentile(cpu, 0.5), percentile(e.waitSamples, 0.5)))
+    }
     return true
 }
 
+/// `--replay <sample dir>... --system [--grid c,r,w,h,ox,oy | --tiles 1] [--out <dir>]`: the same for the system
+/// interpolation. The pictures it writes are at the working size, as the app shows them.
+func runSystemReplay(_ dirs: ArraySlice<String>, _ out: String?) {
+    guard #available(macOS 26.0, *) else { print("system interpolation needs macOS 26"); return }
+    struct Meta: Decodable { var width: Int; var height: Int; var frameBytes: Int; var frameCount: Int; var pixelFormat: String }
+    if let out { try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true) }
+    let tiled = opts.tiles == 1 && opts.grid == nil ? nil : TiledInterpolator(opts.grid ?? Grid.k2)
+    var interp: Interpolator?
+    var took: [Double] = []
+    for dir in dirs {
+        guard let m = try? JSONDecoder().decode(Meta.self, from: Data(contentsOf: URL(fileURLWithPath: dir + "/meta.json"))),
+              let data = try? Data(contentsOf: URL(fileURLWithPath: dir + "/frames.nv12")) else { print("skip \(dir)"); continue }
+        if tiled == nil && interp == nil { interp = Interpolator(sourceWidth: m.width, sourceHeight: m.height) }
+        let name = (dir as NSString).lastPathComponent
+        var prevTiles: [CVPixelBuffer]?, prevScaled: CVPixelBuffer?, prevShown: CVPixelBuffer?
+        for k in 0..<m.frameCount {
+            var pb: CVPixelBuffer?
+            let ost: OSType = m.pixelFormat == "420f" ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            CVPixelBufferCreate(nil, m.width, m.height, ost, [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] as CFDictionary, &pb)
+            guard let pb else { continue }
+            CVPixelBufferLockBaseAddress(pb, [])
+            data.withUnsafeBytes { raw in
+                let src = raw.baseAddress! + k * m.frameBytes
+                let y = CVPixelBufferGetBaseAddressOfPlane(pb, 0)!, uv = CVPixelBufferGetBaseAddressOfPlane(pb, 1)!
+                let yb = CVPixelBufferGetBytesPerRowOfPlane(pb, 0), ub = CVPixelBufferGetBytesPerRowOfPlane(pb, 1)
+                for r in 0..<m.height { memcpy(y + r * yb, src + r * m.width, m.width) }
+                for r in 0..<(m.height / 2) { memcpy(uv + r * ub, src + m.width * m.height + r * m.width, m.width) }
+            }
+            CVPixelBufferUnlockBaseAddress(pb, [])
+            let pts = CMTime(value: CMTimeValue(k + 1), timescale: 30), prevPTS = CMTime(value: CMTimeValue(k), timescale: 30)
+            let t0 = CACurrentMediaTime()
+            var mid: CVPixelBuffer?, shown: CVPixelBuffer?
+            if let tiled {
+                guard let w = tiled.work(from: pb), let tiles = tiled.crop(w) else { continue }
+                if let p = prevTiles { mid = tiled.midpoint(previous: p, current: tiles, previousPTS: prevPTS, currentPTS: pts, like: w) }
+                prevTiles = tiles; shown = w
+            } else if let interp {
+                guard let s = interp.prepare(pb) else { continue }
+                if let p = prevScaled { mid = interp.midpoint(previous: p, current: s, previousPTS: prevPTS, currentPTS: pts) }
+                prevScaled = s; shown = s
+            }
+            if mid != nil && k > 1 { took.append((CACurrentMediaTime() - t0) * 1000) }
+            if let out, let mid, let p = prevShown, let shown {
+                let base = "\(out)/\(name)_\(k)"
+                savePNG(p, base + "_a.png"); savePNG(mid, base + "_mid.png"); savePNG(shown, base + "_b.png")
+            }
+            prevShown = shown
+        }
+    }
+    if !took.isEmpty { print(String(format: "engine p50 %.2f p95 %.2f ms over %d pictures", percentile(took, 0.5), percentile(took, 0.95), took.count)) }
+}
+
 if runReplay() { exit(0) }
+
+/// `--soak <minutes> <sample dir>... [--rife <tier>]`: plays the samples as one endless 30 fps stream through one engine,
+/// from a recycled buffer pool as a capture card does, and prints engine time once a minute. Reproduces slowdowns that
+/// take an hour of play.
+func runSoak() -> Bool {
+    let args = CommandLine.arguments
+    guard let at = args.firstIndex(of: "--soak"), at + 1 < args.count, let minutes = Double(args[at + 1]) else { return false }
+    let dirs = args[(at + 2)...].prefix { !$0.hasPrefix("--") }
+    let tier = RifeQualityTier(rawValue: opts.rife.isEmpty ? "fast" : opts.rife) ?? .fast
+    struct Meta: Decodable { var width: Int; var height: Int; var frameBytes: Int; var frameCount: Int }
+    var frames: [(data: Data, cut: Bool)] = []
+    var w = 0, h = 0
+    for dir in dirs {
+        guard let m = try? JSONDecoder().decode(Meta.self, from: Data(contentsOf: URL(fileURLWithPath: dir + "/meta.json"))),
+              let data = try? Data(contentsOf: URL(fileURLWithPath: dir + "/frames.nv12")) else { continue }
+        w = m.width; h = m.height
+        for k in 0..<m.frameCount { frames.append((data.subdata(in: k * m.frameBytes..<(k + 1) * m.frameBytes), k == 0)) }
+    }
+    guard !frames.isEmpty, let engine = RifeEngine(width: w, height: h, tier: tier) else { print("no frames"); return true }
+    engine.uiRects = opts.uiRegions.rects
+    let pool = BufferPool(width: w, height: h, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, attrs: [:])
+    print("soak: \(frames.count) frames \(w)x\(h), tier \(tier.rawValue), \(Int(minutes)) min at 30 fps"); fflush(stdout)
+    let start = CACurrentMediaTime()
+    var next = start, lastPrint = start, i = 0
+    let drain = !CommandLine.arguments.contains("--no-pool")   // --no-pool: no pool per picture, as on a busy GCD queue
+    func step() {
+        let f = frames[i % frames.count]; i += 1
+        guard let pb = pool.get() else { return }
+        CVPixelBufferLockBaseAddress(pb, [])
+        f.data.withUnsafeBytes { raw in
+            let src = raw.baseAddress!
+            let y = CVPixelBufferGetBaseAddressOfPlane(pb, 0)!, uv = CVPixelBufferGetBaseAddressOfPlane(pb, 1)!
+            let yb = CVPixelBufferGetBytesPerRowOfPlane(pb, 0), ub = CVPixelBufferGetBytesPerRowOfPlane(pb, 1)
+            for r in 0..<h { memcpy(y + r * yb, src + r * w, w) }
+            for r in 0..<(h / 2) { memcpy(uv + r * ub, src + w * h + r * w, w) }
+        }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+        _ = engine.stepFused(source: pb, consecutive: !f.cut, timesteps: nil, gpuProtect: opts.protectStill)
+    }
+    while CACurrentMediaTime() - start < minutes * 60 {
+        if drain { autoreleasepool { step() } } else { step() }
+        let now = CACurrentMediaTime()
+        if now - lastPrint >= 60, !engine.engineSamples.isEmpty {
+            let cpu = zip(engine.engineSamples, engine.waitSamples).map { $0 - $1 }
+            var info = task_vm_info_data_t(), count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+            _ = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) } }
+            print(String(format: "%5.1f min  engine p50 %5.2f p95 %5.2f  cpu encode p50 %4.2f  gpu wait p50 %5.2f ms  footprint %d MB  (%d pictures)",
+                         (now - start) / 60, percentile(engine.engineSamples, 0.5), percentile(engine.engineSamples, 0.95),
+                         percentile(cpu, 0.5), percentile(engine.waitSamples, 0.5), Int(info.phys_footprint >> 20), engine.engineSamples.count))
+            fflush(stdout)
+            engine.engineSamples.removeAll(); engine.waitSamples.removeAll(); engine.convertSamples.removeAll()
+            lastPrint = now
+        }
+        next += 1.0 / 30.0
+        let wait = next - CACurrentMediaTime()
+        if wait > 0 { usleep(useconds_t(wait * 1_000_000)) } else if wait < -0.1 { next = CACurrentMediaTime() }
+    }
+    return true
+}
+
+if runSoak() { exit(0) }
 
 
 // MARK: - Pipeline
@@ -2811,10 +2989,11 @@ if runReplay() { exit(0) }
 final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let session = AVCaptureSession()
     let layer = AVSampleBufferDisplayLayer()
-    private let queue = DispatchQueue(label: "capture.interp", qos: .userInteractive)
-    private let captureQueue = DispatchQueue(label: "capture.deliver", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "capture.interp", qos: .userInteractive, autoreleaseFrequency: .workItem)
+    private let captureQueue = DispatchQueue(label: "capture.deliver", qos: .userInteractive, autoreleaseFrequency: .workItem)
     private let pendingLock = NSLock()
     private var pendingFrames = 0
+    private var busySkips = 0   // new game pictures skipped because interpolation was still busy (not the game's own drops)
     private let benchLock = NSLock()
     private var _benchmarkPaused = false
     func setBenchmarkPaused(_ paused: Bool) {
@@ -2840,6 +3019,7 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     }
     private var prevTiles: [CVPixelBuffer]?
     private var tiledFailed = false
+    private var tiledMode: Mode?   // the mode the tile engine was built for: Balanced and Quality use different grids
     private(set) var mode: Mode = {
         let initial: Mode
         if opts.initialModeOverride > 0, let m = Mode(rawValue: opts.initialModeOverride) {
@@ -2857,9 +3037,10 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         } else {
             initial = .single
         }
-        if initial == .single || initial == .tiled {
-            if #unavailable(macOS 26.0) { return .rifeMedium }
+        if initial == .single || initial.isTiled {
+            if !Mode.systemAvailable { return .rifeMedium }
         }
+        if Mode.systemAvailable && initial.rifeTier != nil && opts.rife.isEmpty { return .tiled }   // saved before RIFE left the menus
         return initial
     }()
     private var sourceW = 0, sourceH = 0
@@ -3548,7 +3729,7 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
 
     /// Switch mode while running (number keys or menu). Applied at the next frame, on the processing thread.
     func setMode(_ m: Mode) {
-        if m == .single || m == .tiled {
+        if m == .single || m.isTiled {
             if #unavailable(macOS 26.0) {
                 DispatchQueue.main.async { self.onStatus?(tr("系统补帧需要 macOS 26", "System modes need macOS 26")) }
                 return
@@ -3599,6 +3780,21 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         return upscaler.upscale(pb, to: (even(w * k), even(h * k))) ?? pb
     }
 
+    /// Read and written on the processing queue, like rifeEngines.
+    private var uiRegions = opts.uiRegions
+    private(set) var uiRegionsSetting = opts.uiRegions
+    func toggleUIRegions() {
+        let r: UIRegions = uiRegionsSetting == .off ? .gta : .off
+        uiRegionsSetting = r
+        Prefs.saveUIRegions(r)
+        queue.async {
+            self.uiRegions = r
+            for e in self.rifeEngines.values { e.uiRects = r.rects }
+        }
+        Log.shared.line("ui regions: \(r == .off ? "off" : r.rawValue)")
+        DispatchQueue.main.async { self.onStatus?(r == .off ? tr("HUD 正常补帧", "HUD interpolated") : tr("HUD 不补帧（GTA）：小地图、指南针、按键提示保持原画面", "HUD kept original (GTA): minimap, compass, button prompts")) }
+    }
+
     func toggleUpscale() {
         let m: UpscaleMode = upscaler.mode == .off ? .metalfx : .off
         upscaler.mode = m
@@ -3622,7 +3818,7 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         resetTiming()
         ensureInterpolators()
         Log.shared.line("mode: \(m.rawValue) \(m.title)")
-        let text = tr("补帧：", "Interpolation: ") + m.title + "\u{3000}\u{3000}" + tr("按 1–4 切换", "Press 1–4 to switch")
+        let text = tr("补帧：", "Interpolation: ") + m.title + "\u{3000}\u{3000}" + (Mode.byKey.count == 5 ? tr("按 1–5 切换", "Press 1–5 to switch") : tr("按 1–4 切换", "Press 1–4 to switch"))
         DispatchQueue.main.async { self.onStatus?(text) }
     }
 
@@ -3643,7 +3839,7 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         if paused { return }
         guard acceptFrame(pb, pts: pts) else { return }
         pendingLock.lock()
-        if pendingFrames >= 2 { pendingLock.unlock(); return }      // processing is behind: skip rather than queue up delay
+        if pendingFrames >= 2 { busySkips += 1; pendingLock.unlock(); return }      // processing is behind: skip rather than queue up delay
         pendingFrames += 1
         pendingLock.unlock()
         queue.async {
@@ -3755,13 +3951,16 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     private func ensureInterpolators() {
         if let tier = mode.rifeTier, rifeEngines[mode] == nil, !rifeFailed, sourceW > 0 {
             if let e = RifeEngine(width: sourceW, height: sourceH, tier: tier) {
+                e.uiRects = uiRegions.rects
                 rifeEngines[mode] = e
-                Log.shared.line("rife mode: \(sourceW)x\(sourceH) whole frame on the GPU, tier \(tier.rawValue)")
+                Log.shared.line("rife mode: \(sourceW)x\(sourceH) whole frame on the GPU, tier \(tier.rawValue), ui regions \(uiRegions == .off ? "off" : uiRegions.rawValue)")
             } else { rifeFailed = true; Log.shared.line("rife mode unavailable, showing originals only") }
         }
-        if mode == .tiled && tiledBox == nil && !tiledFailed {
+        if mode.isTiled && tiledMode != mode { tiledBox = nil; tiledFailed = false; prevTiles = nil }
+        if mode.isTiled && tiledBox == nil && !tiledFailed {
+            tiledMode = mode
             if #available(macOS 26.0, *) {
-                let grid = opts.grid ?? (opts.tiles == 9 ? Grid.k3 : Grid.k2)
+                let grid = mode.grid
                 tiled = TiledInterpolator(grid)
                 if tiled == nil { tiledFailed = true; Log.shared.line("tile mode unavailable, using single pass") }
                 else { Log.shared.line("tile mode: \(grid.cols)x\(grid.rows) of \(grid.tileW)x\(grid.tileH) -> \(grid.workW)x\(grid.workH), originals \(opts.origNative ? "native" : "work size")") }
@@ -3770,7 +3969,7 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
                 Log.shared.line("tile mode requires macOS 26+")
             }
         }
-        if (mode == .single || (mode == .tiled && tiledFailed)) && interpBox == nil && sourceW > 0 {
+        if (mode == .single || (mode.isTiled && tiledFailed)) && interpBox == nil && sourceW > 0 {
             if #available(macOS 26.0, *) {
                 interp = Interpolator(sourceWidth: sourceW, sourceHeight: sourceH)
                 if let i = interp { Log.shared.line("interp size: \(i.width)x\(i.height)") } else { Log.shared.line("interpolation unavailable, passing frames through") }
@@ -3784,7 +3983,7 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     private var passing: Bool {
         if mode == .pass { return true }
         if rifeEngines[mode] != nil { return false }
-        if mode == .tiled && tiledBox != nil && !tiledFailed { return false }
+        if mode.isTiled && tiledBox != nil && !tiledFailed { return false }
         return interpBox == nil
     }
 
@@ -4018,7 +4217,7 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         else if readyHistory.count >= 20 {
             // Big (4K / BGRA) frames reaching the display layer only ~2 ms before their time often miss that refresh
             // (measured on the glass: bursts of shared refreshes whenever the hold sat on its lower step). 6 ms was clean.
-            let big = rifeEngines[mode] != nil || (sourceW > 2600 && !(mode == .tiled && !opts.origNative))
+            let big = rifeEngines[mode] != nil || (sourceW > 2600 && !(mode.isTiled && !opts.origNative))
             let want = percentile(readyHistory, 0.98) + (opts.marginMs >= 0 ? opts.marginMs : (big ? 8.0 : 2.0))
             if !offsetBootstrapped { liveOffsetMs = want; offsetBootstrapped = true }
             else if want > liveOffsetMs { liveOffsetMs = want }
@@ -4040,7 +4239,7 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             // often miss it and two frames then share one refresh (looks like flicker, or like no interpolation at all).
             // A sweep (1...15 ms, three 4K modes) found only 5 ms clean: 0 shared refreshes in 51 s per mode, while 3 ms
             // and 7-15 ms all showed bursts. Small NV12 frames are fine with 3 ms.
-            let bigFrames = rifeEngines[mode] != nil || (sourceW > 2600 && !(mode == .tiled && !opts.origNative))
+            let bigFrames = rifeEngines[mode] != nil || (sourceW > 2600 && !(mode.isTiled && !opts.origNative))
             let lead = (opts.leadMs >= 0 ? opts.leadMs : (bigFrames ? 5.0 : 3.0)) / 1000.0
             let desired = p + effOffsetMs / 1000.0 + lead                      // earliest refresh this frame can make
             var slot = vt + ((desired - vt) / vp).rounded(.up) * vp
@@ -4141,7 +4340,7 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
                     }
                 } else if consecutive { failed += 1 }
             } else { failed += 1; rife.reset() }
-        } else if mode == .tiled, #available(macOS 26.0, *), let tiled, !tiledFailed {
+        } else if mode.isTiled, #available(macOS 26.0, *), let tiled, !tiledFailed {
             if let w = tiled.work(from: pb), let tiles = tiled.crop(w) {
                 work = w
                 if !opts.origNative { shown = w }
@@ -4243,7 +4442,8 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
                                    effOffsetMs, hold, percentile(holdMs, 0.95), opts.vsync && vsPeriod > 0.004 ? "on refresh grid" : "not aligned",
                                    hold - percentile(deliveryMs, 0.5)))
         }
-        if srcIs60 && !opts.legacyPick { Log.shared.line("   picked half: \(pickParity), switches so far \(paritySwitches) | long gaps (50-67 ms) \(longGaps), filled with two pictures \(earlyShown) | picks so far by gap 25:\(pickGaps[0]) 33:\(pickGaps[1]) 42:\(pickGaps[2]) 50+:\(pickGaps[3]), same picture taken again \(samePictureAgain), repeat noise \(String(format: "%.3f", noiseFloor))") }
+        pendingLock.lock(); let skips = busySkips; pendingLock.unlock()
+        if srcIs60 && !opts.legacyPick { Log.shared.line("   skipped while busy so far \(skips) | picked half: \(pickParity), switches so far \(paritySwitches) | long gaps (50-67 ms) \(longGaps), filled with two pictures \(earlyShown) | picks so far by gap 25:\(pickGaps[0]) 33:\(pickGaps[1]) 42:\(pickGaps[2]) 50+:\(pickGaps[3]), same picture taken again \(samePictureAgain), repeat noise \(String(format: "%.3f", noiseFloor))") }
         if let r = rifeEngines[mode] { Log.shared.line(String(format: "   stages: convert %.1f engine %.1f protect %.1f ms", r.lastConvertMs, r.lastEngineMs, lastProtectMs)) }
         if rifeEngines[mode] != nil && !srcIs60 { Log.shared.line("   long gaps (50-67 ms) so far: \(longGaps)") }
         if upscaler.mode == .metalfx {
@@ -4257,7 +4457,13 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         if let r = rifeEngines[mode], !r.engineSamples.isEmpty {
             Log.shared.line(String(format: "   stages all pictures: convert p50 %.1f p95 %.1f | engine p50 %.1f p95 %.1f max %.1f ms (%d pictures)",
                                    percentile(r.convertSamples, 0.5), percentile(r.convertSamples, 0.95), percentile(r.engineSamples, 0.5), percentile(r.engineSamples, 0.95), r.engineSamples.max() ?? 0, r.engineSamples.count))
+            if !r.waitSamples.isEmpty {
+                let cpu = zip(r.engineSamples, r.waitSamples).map { $0 - $1 }
+                Log.shared.line(String(format: "   engine split: cpu encode p50 %.1f p95 %.1f | gpu wait p50 %.1f p95 %.1f ms",
+                                       percentile(cpu, 0.5), percentile(cpu, 0.95), percentile(r.waitSamples, 0.5), percentile(r.waitSamples, 0.95)))
+            }
             r.convertSamples.removeAll(keepingCapacity: true); r.engineSamples.removeAll(keepingCapacity: true)
+            r.waitSamples.removeAll(keepingCapacity: true)
         }
         if !seamDiffs.isEmpty {
             if #available(macOS 26.0, *), let tiled { Log.shared.line(String(format: "   stages: scale %.1f cut %.1f engine %.1f stitch %.1f ms", tiled.lastScaleMs, tiled.lastCropMs, tiled.lastEngineMs, tiled.lastStitchMs)) }
@@ -4897,6 +5103,7 @@ final class ContentView: NSView {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
+    private var keepAwake: NSObjectProtocol?
     var window: NSWindow!
     var contentView: ContentView!
     var activeScreen: NSScreen?
@@ -5084,7 +5291,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func makeMenuItems() -> [MenuItem] {
         let p = pipeline
-        let modes: [Mode] = [.pass, .rifeFast, .rifeMedium, .rifeBalanced]
+        let modes = Mode.byKey
         let widths = [0, 2560, 1920]
         let sharpness: [Float] = [0.0, 0.55, 0.90]
         let gains = [0.0, 12.0, 20.0, 26.0]
@@ -5094,10 +5301,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                      options: { modes.map(\.title) },
                      current: { modes.firstIndex(of: p.requestedMode) ?? -1 },
                      apply: { p.setMode(modes[$0]) },
-                     note: notes([tr("不补帧，不加延迟。60 帧游戏用这档。", "No interpolation, no added delay. Use it for 60 fps games."),
-                                  tr("每帧约 17 ms，总延迟约 68 ms。最稳。", "About 17 ms per frame, 68 ms total delay. Most stable."),
-                                  tr("每帧约 25 ms。画面更好，余量小。", "About 25 ms per frame. Better picture, less headroom."),
-                                  tr("最慢。先测速，确认这台 Mac 跑得动。", "Slowest. Run the benchmark first to check this Mac can hold it.")])),
+                     note: notes(Mode.systemAvailable
+                        ? [tr("不补帧，不加延迟。60 帧游戏用这档。", "No interpolation, no added delay. Use it for 60 fps games."),
+                           tr("整幅画面按 720p 补帧。最快，画面最软。", "Interpolates the whole picture at 720p. Fastest, softest picture."),
+                           tr("分 4 块按约 2.5K 补帧。推荐，配 2K 分辨率。", "Interpolates 4 tiles at about 2.5K. Recommended, with 2K resolution."),
+                           tr("分 9 小块按约 2.75K 补帧。比均衡细一些，余量小。", "Interpolates 9 small tiles at about 2.75K. A little sharper than Balanced, less headroom."),
+                           tr("分 9 块按约 3K 补帧。需要 4K 分辨率和更快的 Mac。", "Interpolates 9 tiles at about 3K. Needs 4K resolution and a faster Mac.")]
+                        : [tr("不补帧，不加延迟。60 帧游戏用这档。", "No interpolation, no added delay. Use it for 60 fps games."),
+                           tr("每帧约 17 ms，总延迟约 68 ms。最稳。", "About 17 ms per frame, 68 ms total delay. Most stable."),
+                           tr("每帧约 25 ms。画面更好，余量小。", "About 25 ms per frame. Better picture, less headroom."),
+                           tr("最慢。先测速，确认这台 Mac 跑得动。", "Slowest. Run the benchmark first to check this Mac can hold it.")])),
             MenuItem(title: tr("分辨率", "Resolution"), symbol: "viewfinder",
                      options: { ["4K", "2K", "1080p"] },
                      current: { let w = p.currentMaxWidth; return w == 0 ? 0 : (w <= 1920 ? 2 : 1) },
@@ -5364,9 +5577,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func fillInterpolationMenu(_ menu: NSMenu) {
         let cur = pipeline.mode
-        for m in [Mode.pass, .rifeFast, .rifeMedium, .rifeBalanced] {
+        for m in Mode.byKey {
             addItem(m.title, #selector(menuSelectMode(_:)), key: String(m.key), on: cur == m, to: menu).tag = m.rawValue
         }
+        guard !Mode.systemAvailable else { return }   // the benchmark times RIFE only
         menu.addItem(.separator())
         addItem(runningBenchmark ? tr("测速中…", "Benchmarking…") : tr("测速…", "Benchmark…"), #selector(menuRunBenchmark(_:)), key: "b",
                 enabled: !runningBenchmark && !installingHelper, to: menu)
@@ -5387,6 +5601,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         menu.addItem(.separator())
         addItem("MetalFX", #selector(menuToggleUpscale(_:)), key: "x", on: pipeline.upscaler.mode == .metalfx, to: menu)
+        if !Mode.systemAvailable {   // the HUD areas are a RIFE option
+            addItem(tr("HUD 不补帧（GTA）", "Keep HUD Original (GTA)"), #selector(menuToggleUIRegions(_:)), on: pipeline.uiRegionsSetting == .gta, to: menu)
+        }
         addItem(tr("状态条", "Stats"), #selector(menuToggleHud(_:)), key: "h", on: hudPinned, to: menu)
     }
 
@@ -5436,6 +5653,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func fillHelpMenu(_ menu: NSMenu) {
         addItem(tr("保存最近 1 秒画面", "Save Last Second"), #selector(menuSaveSample(_:)), key: "s", to: menu)
         addItem(tr("显示日志", "Show Log"), #selector(menuRevealLog(_:)), to: menu)
+    }
+
+    @objc private func menuToggleUIRegions(_ sender: NSMenuItem) {
+        pipeline.toggleUIRegions()
+        cardMenu.reload()
     }
 
     @objc private func menuToggleUpscale(_ sender: NSMenuItem) {
@@ -5525,6 +5747,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func runHardwareBenchmarkDialog() {
         guard !runningBenchmark && !installingHelper else { return }
+        if Mode.systemAvailable {
+            showStatus(tr("测速只测 RIFE；系统补帧请看画面上的统计（H）", "The benchmark times RIFE only; for system interpolation see the stats bar (H)"), force: true)
+            return
+        }
         runningBenchmark = true
         cardMenu.reload()
         showStatus(tr("测速中，约 3 秒…", "Benchmarking, about 3 s…"), force: true)
@@ -5745,6 +5971,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             if !active { self.liveStats = nil }
             self.streamActive = active
             self.updateMenuVisibility()
+            // The player holds a controller, not the mouse, so macOS sees an idle user: keep the screen saver and display
+            // sleep away while a picture plays.
+            if active && self.keepAwake == nil {
+                self.keepAwake = ProcessInfo.processInfo.beginActivity(options: [.idleDisplaySleepDisabled, .userInitiated], reason: "Showing the game picture")
+            } else if !active, let a = self.keepAwake {
+                ProcessInfo.processInfo.endActivity(a); self.keepAwake = nil
+            }
         }
         pipeline.onStats = { [weak self] line in
             guard let self else { return }

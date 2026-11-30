@@ -507,26 +507,50 @@ inline CatmullSample sampleCatmullRom5Tap(
     return out;
 }
 
-/// 0..1: within 2 px of `pos` both originals hold the same pixel and the area has contrast, i.e. a HUD element that does
-/// not move. The 2 px reach covers the element's see-through rim, which changes with the scene behind it.
-inline float rifeStillOverlayAt(texture2d<half, access::sample> a, texture2d<half, access::sample> b, float2 pos) {
+/// Still-HUD mask at half resolution, once per picture: for each 2x2 block, 0..1 where both originals hold the same
+/// pixel somewhere in the block and the area has contrast, i.e. a HUD element that does not move.
+kernel void rifeStillOverlayMask(
+    texture2d<half, access::sample> a   [[texture(0)]],
+    texture2d<half, access::sample> b   [[texture(1)]],
+    device half *mask                   [[buffer(0)]],
+    constant uint2 &maskDim             [[buffer(1)]],
+    uint2 gid                           [[thread_position_in_grid]]
+) {
+    if (gid.x >= maskDim.x || gid.y >= maskDim.y) return;
     int w = int(b.get_width()), h = int(b.get_height());
-    int2 p = clamp(int2(floor(pos)), int2(0), int2(w - 1, h - 1));
-    const int2 near[5] = { int2(0, 0), int2(-2, 0), int2(2, 0), int2(0, -2), int2(0, 2) };
+    int2 o = int2(gid) * 2;
     bool still = false;
-    for (int k = 0; k < 5 && !still; k++) {
-        uint2 q = uint2(clamp(p + near[k], int2(0), int2(w - 1, h - 1)));
-        float3 d = abs(float3(a.read(q).rgb) - float3(b.read(q).rgb));
-        still = max(d.r, max(d.g, d.b)) <= 3.5f / 255.0f;
-    }
-    if (!still) return 0.0f;
     float lo = 1.0f, hi = 0.0f;
-    const int2 arms[5] = { int2(0, 0), int2(-4, 0), int2(4, 0), int2(0, -4), int2(0, 4) };
-    for (int k = 0; k < 5; k++) {
-        float yq = rifeBt709Luma(float3(b.read(uint2(clamp(p + arms[k], int2(0), int2(w - 1, h - 1)))).rgb));
-        lo = min(lo, yq); hi = max(hi, yq);
+    for (int k = 0; k < 4; k++) {
+        uint2 q = uint2(clamp(o + int2(k & 1, k >> 1), int2(0), int2(w - 1, h - 1)));
+        float3 cb = float3(b.read(q).rgb);
+        float3 d = abs(float3(a.read(q).rgb) - cb);
+        still = still || max(d.r, max(d.g, d.b)) <= 3.5f / 255.0f;
+        float y = rifeBt709Luma(cb); lo = min(lo, y); hi = max(hi, y);
     }
-    return clamp((hi - lo - 28.0f / 255.0f) / (20.0f / 255.0f), 0.0f, 1.0f);
+    float v = 0.0f;
+    if (still) {
+        const int2 arms[4] = { int2(-4, 0), int2(5, 0), int2(0, -4), int2(0, 5) };
+        for (int k = 0; k < 4; k++) {
+            float y = rifeBt709Luma(float3(b.read(uint2(clamp(o + arms[k], int2(0), int2(w - 1, h - 1)))).rgb));
+            lo = min(lo, y); hi = max(hi, y);
+        }
+        v = clamp((hi - lo - 28.0f / 255.0f) / (20.0f / 255.0f), 0.0f, 1.0f);
+    }
+    mask[gid.y * maskDim.x + gid.x] = half(v);
+}
+
+/// The mask near `pos` (full-res pixels): the largest value of its block and the four next to it, which reaches 2-3 px
+/// and so covers a HUD element's see-through rim, which changes with the scene behind it.
+inline float rifeStillOverlayAt(device const half *mask, uint2 dim, float2 pos) {
+    int2 q = clamp(int2(floor(pos * 0.5f)), int2(0), int2(dim) - 1);
+    const int2 near[5] = { int2(0, 0), int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+    float v = 0.0f;
+    for (int k = 0; k < 5; k++) {
+        int2 r = clamp(q + near[k], int2(0), int2(dim) - 1);
+        v = max(v, float(mask[r.y * int(dim.x) + r.x]));
+    }
+    return v;
 }
 
 /// Single-pass fused 2x2 edge-guided flow/mask upsample + backward warp + blend + optional UI/subtitle
@@ -540,11 +564,32 @@ kernel void rifeEdgeGuidedWarpBlendCropped(
     constant float &valueScale                    [[buffer(3)]],
     constant uint2 &sourceDim                     [[buffer(4)]],
     constant uint  &protectStillFlag              [[buffer(5)]],
+    device const half *stillMask                  [[buffer(6)]],
+    constant uint2 &stillMaskDim                  [[buffer(7)]],
+    constant float4 *uiRects                      [[buffer(8)]],
+    constant uint &uiRectCount                    [[buffer(9)]],
     texture2d<half, access::write> output         [[texture(2)]],
     uint2 gid                                     [[thread_position_in_grid]]
 ) {
     uint outW = output.get_width(), outH = output.get_height();
     if (gid.x >= outW || gid.y >= outH) return;
+
+    // Fixed HUD areas (minimap, compass, button prompts; x0, y0, x1, y1 as fractions of the picture): the original
+    // picture, so these areas run at a steady 30 fps instead of flickering between original and generated content.
+    // A 6 px ramp at the edges hides the seam.
+    float uiBlend = 0.0f;
+    if (uiRectCount > 0u && src1.get_width() >= outW && src1.get_height() >= outH) {
+        float2 px = float2(gid) + 0.5f, size = float2(outW, outH);
+        for (uint k = 0; k < uiRectCount; k++) {
+            float4 r = uiRects[k] * float4(size, size);
+            float inside = min(min(px.x - r.x, r.z - px.x), min(px.y - r.y, r.w - px.y));
+            uiBlend = max(uiBlend, clamp(inside / 6.0f, 0.0f, 1.0f));
+        }
+        if (uiBlend >= 0.999f) {
+            output.write(src1.read(gid), gid);
+            return;
+        }
+    }
 
     float stillBlend = 0.0f;
     half3 curExact = half3(0.0h);
@@ -660,10 +705,19 @@ kernel void rifeEdgeGuidedWarpBlendCropped(
     float m = 1.0f / (1.0f + exp(-mFinal));
     // The flow follows the scene, so where the scene moves under a HUD element that stays put (compass marker,
     // its bar), one side samples the element and drags a see-through copy of it into the moving scene. Take that
-    // pixel from the other side; the element itself is put back where it belongs by the still protection above.
-    if (protectStillFlag != 0u && max(length(fFinal.xy), length(fFinal.zw)) > 1.5f) {
-        float o0 = rifeStillOverlayAt(src0, src1, center + fFinal.xy);
-        float o1 = rifeStillOverlayAt(src0, src1, center + fFinal.zw);
+    // pixel from the other side. Only samples inside the HUD areas count: in the scene, high-contrast texture
+    // (fences, grass) often repeats exactly between pictures, and taking those pixels from one side tears it apart.
+    if (protectStillFlag != 0u && uiRectCount > 0u && max(length(fFinal.xy), length(fFinal.zw)) > 1.5f) {
+        float2 size = float2(outW, outH);
+        float2 q0 = center + fFinal.xy, q1 = center + fFinal.zw;
+        bool in0 = false, in1 = false;
+        for (uint k = 0; k < uiRectCount; k++) {
+            float4 r = uiRects[k] * float4(size, size);
+            in0 = in0 || (q0.x >= r.x && q0.x <= r.z && q0.y >= r.y && q0.y <= r.w);
+            in1 = in1 || (q1.x >= r.x && q1.x <= r.z && q1.y >= r.y && q1.y <= r.w);
+        }
+        float o0 = in0 ? rifeStillOverlayAt(stillMask, stillMaskDim, q0) : 0.0f;
+        float o1 = in1 ? rifeStillOverlayAt(stillMask, stillMaskDim, q1) : 0.0f;
         if (o0 > o1) m *= 1.0f - (o0 - o1);
         else if (o1 > o0) m = 1.0f - (1.0f - m) * (1.0f - (o1 - o0));
     }
@@ -680,6 +734,9 @@ kernel void rifeEdgeGuidedWarpBlendCropped(
     half3 blended = half3(blendedF);
     if (stillBlend > 0.0f) {
         blended = mix(blended, curExact, half(stillBlend));
+    }
+    if (uiBlend > 0.0f) {
+        blended = mix(blended, src1.read(gid).rgb, half(uiBlend));
     }
     output.write(half4(blended.r, blended.g, blended.b, 1.0h), gid);
 }

@@ -1,6 +1,4 @@
 "Passthrough" = "पासथ्रू";
-"System (720p)" = "सिस्टम (720p)";
-"System (tiled)" = "सिस्टम (टाइल्ड)";
 "Fast" = "तेज़";
 "Quality" = "क्वालिटी";
 "Balanced" = "संतुलित";
@@ -162,3 +160,13 @@
 "PS Remote Play Window" = "PS Remote Play विंडो";
 "Finds the capture card, or the PS Remote Play window when there is no card. Turn off HDCP on the PS5, or the picture stays black." = "कैप्चर कार्ड ढूँढता है; कार्ड न हो तो PS Remote Play विंडो लेता है। PS5 पर HDCP बंद करें, वरना तस्वीर काली रहेगी।";
 "For play away from home: interpolates the PS Remote Play picture. Needs Screen Recording access. Picture and delay are worse than a capture card." = "घर से बाहर खेलने के लिए: PS Remote Play की तस्वीर में फ़्रेम जोड़ता है। Screen Recording की अनुमति चाहिए। तस्वीर और देरी कैप्चर कार्ड से खराब हैं।";
+"Keep HUD Original (GTA)" = "HUD मूल रखें (GTA)";
+"HUD interpolated" = "HUD इंटरपोलेट होता है";
+"HUD kept original (GTA): minimap, compass, button prompts" = "HUD मूल (GTA): मिनीमैप, कम्पास, बटन संकेत";
+"Interpolates the whole picture at 720p. Fastest, softest picture." = "पूरी तस्वीर को 720p पर इंटरपोलेट करता है। सबसे तेज़, सबसे नरम तस्वीर।";
+"Interpolates 4 tiles at about 2.5K. Recommended, with 2K resolution." = "4 टाइलों में लगभग 2.5K पर इंटरपोलेट करता है। सुझाया गया, 2K रिज़ॉल्यूशन के साथ।";
+"Interpolates 9 tiles at about 3K. Needs 4K resolution and a faster Mac." = "9 टाइलों में लगभग 3K पर इंटरपोलेट करता है। 4K रिज़ॉल्यूशन और तेज़ Mac चाहिए।";
+"The benchmark times RIFE only; for system interpolation see the stats bar (H)" = "बेंचमार्क केवल RIFE को मापता है; सिस्टम इंटरपोलेशन के लिए आँकड़ा पट्टी (H) देखें";
+"Sharp" = "स्पष्ट";
+"Interpolates 9 small tiles at about 2.75K. A little sharper than Balanced, less headroom." = "9 छोटी टाइलों में लगभग 2.75K पर इंटरपोलेट करता है। संतुलित से थोड़ा अधिक स्पष्ट, कम गुंजाइश।";
+"Press 1–5 to switch" = "बदलने के लिए 1–5 दबाएँ";

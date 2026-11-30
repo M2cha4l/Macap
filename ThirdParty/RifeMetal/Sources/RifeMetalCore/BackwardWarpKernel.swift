@@ -141,6 +141,8 @@ public final class ConversionKernels {
     public let blendAndPack: MTLComputePipelineState
     public let blendUpsampleMaskAndPackCropped: MTLComputePipelineState
     public let edgeGuidedWarpBlendCropped: MTLComputePipelineState
+    /// Half-resolution mask of HUD pixels that do not move, read by edgeGuidedWarpBlendCropped.
+    public let stillOverlayMask: MTLComputePipelineState
     /// Fused bilinear upsample + flow split (balanced tier final flow).
     public let flowUpsampleSplit: MTLComputePipelineState
     /// Fused mask-upsample + blend + RGB→BGRA pack (balanced tier final blend).
@@ -188,12 +190,14 @@ public final class ConversionKernels {
         self.blendAndPack = try device.makeComputePipelineState(function: f7)
         guard let croppedMask = library.makeFunction(name: "rifeBlendUpsampleMaskAndPackCropped"),
               let edgeGuided = library.makeFunction(name: "rifeEdgeGuidedWarpBlendCropped"),
-              let nv12Fn = library.makeFunction(name: "rifeNV12ToBGRA") else {
+              let nv12Fn = library.makeFunction(name: "rifeNV12ToBGRA"),
+              let stillMaskFn = library.makeFunction(name: "rifeStillOverlayMask") else {
             throw BackwardWarpError.shaderNotFound
         }
         self.blendUpsampleMaskAndPackCropped = try device.makeComputePipelineState(function: croppedMask)
         self.edgeGuidedWarpBlendCropped = try device.makeComputePipelineState(function: edgeGuided)
         self.nv12ToBGRA = try device.makeComputePipelineState(function: nv12Fn)
+        self.stillOverlayMask = try device.makeComputePipelineState(function: stillMaskFn)
         self.flowUpsampleSplit = try device.makeComputePipelineState(function: f8)
         self.blendUpsampleMaskAndPack = try device.makeComputePipelineState(function: f9)
         self.rgba4BufToRGBATex = try device.makeComputePipelineState(function: f10)

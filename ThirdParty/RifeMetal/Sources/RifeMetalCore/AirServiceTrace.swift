@@ -210,9 +210,17 @@ package func airServiceTraceCommit(
     collector.endCommit(index)
 }
 
+/// Wall time one engine call spends waiting for the GPU (the caller zeroes it before the call); the rest of the call is
+/// CPU encoding. Engine calls are serial.
+public enum EngineClock {
+    nonisolated(unsafe) public static var waitMs = 0.0
+}
+
 package func airServiceTraceWaitUntilCompleted(
     _ command: MPSCommandBuffer, collector: AirServiceTraceCollector?
 ) {
+    let t0 = CFAbsoluteTimeGetCurrent()
+    defer { EngineClock.waitMs += (CFAbsoluteTimeGetCurrent() - t0) * 1000 }
     guard let collector, collector.isActive else { command.waitUntilCompleted(); return }
     let index = collector.beginWait(command.rootCommandBuffer)
     command.waitUntilCompleted()

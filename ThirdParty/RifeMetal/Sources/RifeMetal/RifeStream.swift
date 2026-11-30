@@ -226,6 +226,12 @@ public final class RifeStream: @unchecked Sendable {
 
     /// Drop cached previous-frame state. Next push goes through the
     /// first-frame path. Cache buffers are retained for reuse.
+    /// Fixed HUD areas the interpolation leaves to the original picture; see IFNetGraph.uiRects.
+    public var uiRects: [SIMD4<Float>] {
+        get { graph.uiRects }
+        set { queue.sync { graph.uiRects = newValue } }
+    }
+
     public func reset() {
         hasCachedPrev = false
         hasFullResPrev = false

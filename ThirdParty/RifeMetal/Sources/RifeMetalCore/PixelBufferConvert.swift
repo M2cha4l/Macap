@@ -5,11 +5,25 @@ import Metal
 /// Helpers for binding CVPixelBuffer / MTLTexture to MPSGraphTensorData.
 public enum PixelBufferConvert {
 
+    private static let device = MTLCreateSystemDefaultDevice()
+
+    /// A texture straight on the buffer's IOSurface. The texture cache keeps a list of every surface it has seen and
+    /// scans it on each lookup and flush; with capture and pool buffers that cost grew over an hour of play
+    /// (2026-11-29: about 1 ms of each picture went to it). Frames are IOSurface-backed, so the cache is not needed.
+    private static func surfaceTexture(_ pb: CVPixelBuffer, plane: Int, format: MTLPixelFormat, width: Int, height: Int) -> MTLTexture? {
+        guard let device, let surface = CVPixelBufferGetIOSurface(pb)?.takeUnretainedValue() else { return nil }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: false)
+        d.usage = [.shaderRead, .shaderWrite]
+        d.storageMode = .shared
+        return device.makeTexture(descriptor: d, iosurface: surface, plane: plane)
+    }
+
     /// Creates an MTLTexture view of a CVPixelBuffer (BGRA8). Caller retains the buffer.
     public static func makeTexture(from pixelBuffer: CVPixelBuffer,
                                     textureCache: CVMetalTextureCache) throws -> MTLTexture {
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
+        if let t = surfaceTexture(pixelBuffer, plane: 0, format: .bgra8Unorm, width: width, height: height) { return t }
         var cvTex: CVMetalTexture?
         let err = CVMetalTextureCacheCreateTextureFromImage(
             kCFAllocatorDefault,
@@ -38,6 +52,10 @@ public enum PixelBufferConvert {
         let uvW = CVPixelBufferGetWidthOfPlane(pixelBuffer, 1)
         let uvH = CVPixelBufferGetHeightOfPlane(pixelBuffer, 1)
 
+        if let y = surfaceTexture(pixelBuffer, plane: 0, format: .r8Unorm, width: yW, height: yH),
+           let uv = surfaceTexture(pixelBuffer, plane: 1, format: .rg8Unorm, width: uvW, height: uvH) {
+            return (y, uv, isFull)
+        }
         var cvY: CVMetalTexture?, cvUV: CVMetalTexture?
         let e0 = CVMetalTextureCacheCreateTextureFromImage(
             kCFAllocatorDefault, textureCache, pixelBuffer, nil, .r8Unorm, yW, yH, 0, &cvY)

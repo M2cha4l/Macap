@@ -1,6 +1,4 @@
 "Passthrough" = "Directo";
-"System (720p)" = "Sistema (720p)";
-"System (tiled)" = "Sistema (mosaico)";
 "Fast" = "Rápido";
 "Quality" = "Calidad";
 "Balanced" = "Equilibrado";
@@ -162,3 +160,13 @@
 "PS Remote Play Window" = "Ventana de PS Remote Play";
 "Finds the capture card, or the PS Remote Play window when there is no card. Turn off HDCP on the PS5, or the picture stays black." = "Busca la capturadora, o la ventana de PS Remote Play si no hay capturadora. Desactiva HDCP en la PS5 o la imagen se quedará en negro.";
 "For play away from home: interpolates the PS Remote Play picture. Needs Screen Recording access. Picture and delay are worse than a capture card." = "Para jugar fuera de casa: interpola la imagen de PS Remote Play. Necesita acceso a Grabación de pantalla. La imagen y el retraso son peores que con una capturadora.";
+"Keep HUD Original (GTA)" = "Mantener el HUD original (GTA)";
+"HUD interpolated" = "HUD interpolado";
+"HUD kept original (GTA): minimap, compass, button prompts" = "HUD original (GTA): minimapa, brújula, indicaciones de botones";
+"Interpolates the whole picture at 720p. Fastest, softest picture." = "Interpola toda la imagen a 720p. La más rápida, imagen más suave.";
+"Interpolates 4 tiles at about 2.5K. Recommended, with 2K resolution." = "Interpola 4 bloques a unos 2,5K. Recomendado, con resolución 2K.";
+"Interpolates 9 tiles at about 3K. Needs 4K resolution and a faster Mac." = "Interpola 9 bloques a unos 3K. Necesita resolución 4K y un Mac más rápido.";
+"The benchmark times RIFE only; for system interpolation see the stats bar (H)" = "La prueba de velocidad solo mide RIFE; para la interpolación del sistema mira la barra de estadísticas (H)";
+"Sharp" = "Nítido";
+"Interpolates 9 small tiles at about 2.75K. A little sharper than Balanced, less headroom." = "Interpola 9 bloques pequeños a unos 2,75K. Algo más nítido que Equilibrado, con menos margen.";
+"Press 1–5 to switch" = "Pulsa 1–5 para cambiar";

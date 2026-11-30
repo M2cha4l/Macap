@@ -36,6 +36,18 @@ public final class IFNetGraph {
     package var supportsDirectSourceTextures: Bool { internalScale != 1.0 && experimentOptions.edgeGuidedUpsample }
     private let paddedFrameConvert: PaddedFrameConvert?
     private let textureCache: CVMetalTextureCache
+    private var stillMask: MTLBuffer?
+    /// Fixed HUD areas shown as the original picture, as (x0, y0, x1, y1) fractions of the output; at most 8.
+    public var uiRects: [SIMD4<Float>] = []
+    /// Half-resolution still-HUD mask, kept between pictures (fp16, one value per 2x2 block).
+    private func stillMaskBuffer(_ count: Int) throws -> MTLBuffer {
+        if let m = stillMask, m.length >= count * 2 { return m }
+        guard let m = context.device.makeBuffer(length: count * 2, options: .storageModePrivate) else {
+            throw IFNetError.textureAllocationFailed
+        }
+        stillMask = m
+        return m
+    }
 
     /// Pre-allocated buffer/texture pool — eliminates per-call GPU heap traffic.
     private let pool: BufferPool
@@ -1497,9 +1509,26 @@ public final class IFNetGraph {
                 throw IFNetError.commandBufferFailed("final warp encoder failed")
             }
             if useInternalScale && experimentOptions.edgeGuidedUpsample {
+                let src0 = prevDirectTex ?? p.srcTex0Full, src1 = skipFullResCopies ? currTex : p.srcTex1Full
+                var maskDim = SIMD2<UInt32>(UInt32((outTex.width + 1) / 2), UInt32((outTex.height + 1) / 2))
+                let maskBuf = try stillMaskBuffer(Int(maskDim.x) * Int(maskDim.y))
+                if protectStill && prevDirectTex != nil && !uiRects.isEmpty {
+                    finalEnc.setComputePipelineState(conv.stillOverlayMask)
+                    finalEnc.setTexture(src0, index: 0)
+                    finalEnc.setTexture(src1, index: 1)
+                    finalEnc.setBuffer(maskBuf, offset: 0, index: 0)
+                    finalEnc.setBytes(&maskDim, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 1)
+                    dispatch2D(finalEnc, conv.stillOverlayMask, gridW: Int(maskDim.x), gridH: Int(maskDim.y))
+                }
                 finalEnc.setComputePipelineState(conv.edgeGuidedWarpBlendCropped)
-                finalEnc.setTexture(prevDirectTex ?? p.srcTex0Full, index: 0)
-                finalEnc.setTexture(skipFullResCopies ? currTex : p.srcTex1Full, index: 1)
+                finalEnc.setTexture(src0, index: 0)
+                finalEnc.setTexture(src1, index: 1)
+                finalEnc.setBuffer(maskBuf, offset: 0, index: 6)
+                finalEnc.setBytes(&maskDim, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 7)
+                var rects = Array(uiRects.prefix(8)); var rectCount = UInt32(rects.count)
+                if rects.isEmpty { rects = [SIMD4<Float>(0, 0, 0, 0)] }
+                finalEnc.setBytes(rects, length: MemoryLayout<SIMD4<Float>>.stride * rects.count, index: 8)
+                finalEnc.setBytes(&rectCount, length: MemoryLayout<UInt32>.size, index: 9)
                 finalEnc.setTexture(outTex, index: 2)
                 finalEnc.setBuffer(finalFlowIntBuf, offset: 0, index: 0)
                 finalEnc.setBuffer(resolvedMaskBuf, offset: 0, index: 1)

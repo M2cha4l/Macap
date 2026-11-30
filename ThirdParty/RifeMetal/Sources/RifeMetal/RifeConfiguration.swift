@@ -17,6 +17,8 @@ public enum RifeQualityTier: String, Sendable, CaseIterable {
     case balanced   // internal scale 0.5 (UHD mode: 1920x1088 at 4K)
     case medium     // internal scale 1/3 ("4.5 tier": 1280x768 at 4K, full 4K warp+blend, fits <15ms budget)
     case fast       // internal scale 0.25 (1/4 res: 960x576 at 4K)
+    case fast4K15   // internal scale 4/15: 1024x576 at 4K with no padding (2160 = 9 x 240)
+    case fast4K27   // internal scale 8/27: 1152x640 at 4K, padded to 3888x2160
 
     /// Ratio of internal IFNet resolution to padded full resolution.
     public var internalScale: Double {
@@ -25,6 +27,8 @@ public enum RifeQualityTier: String, Sendable, CaseIterable {
         case .balanced: return 0.5
         case .medium:   return 1.0 / 3.0
         case .fast:     return 0.25
+        case .fast4K15: return 4.0 / 15.0
+        case .fast4K27: return 8.0 / 27.0
         }
     }
 
@@ -37,6 +41,8 @@ public enum RifeQualityTier: String, Sendable, CaseIterable {
         case .balanced: return 128
         case .medium:   return 192
         case .fast:     return 256
+        case .fast4K15: return 240
+        case .fast4K27: return 216
         }
     }
 }
