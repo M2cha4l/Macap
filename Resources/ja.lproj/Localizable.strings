@@ -170,3 +170,10 @@
 "Sharp" = "シャープ";
 "Interpolates 9 small tiles at about 2.75K. A little sharper than Balanced, less headroom." = "9 つの小さなタイルに分けて約 2.75K で補間します。バランスより少し細かく、余裕は小さめです。";
 "Press 1–5 to switch" = "1–5 で切り替え";
+"Version %@ is available" = "新しいバージョン %@ を入手できます";
+"Help › Download New Version" = "ヘルプ › 新しいバージョンをダウンロード";
+"Could not check for updates. Check the network." = "アップデートを確認できませんでした。ネットワークを確認してください。";
+"Macap %@ is up to date" = "Macap %@ は最新です";
+"Download New Version %@…" = "新しいバージョン %@ をダウンロード…";
+"Check for Updates…" = "アップデートを確認…";
+"Check for Updates Automatically" = "アップデートを自動で確認";

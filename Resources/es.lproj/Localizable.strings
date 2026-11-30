@@ -170,3 +170,10 @@
 "Sharp" = "Nítido";
 "Interpolates 9 small tiles at about 2.75K. A little sharper than Balanced, less headroom." = "Interpola 9 bloques pequeños a unos 2,75K. Algo más nítido que Equilibrado, con menos margen.";
 "Press 1–5 to switch" = "Pulsa 1–5 para cambiar";
+"Version %@ is available" = "La versión %@ está disponible";
+"Help › Download New Version" = "Ayuda › Descargar nueva versión";
+"Could not check for updates. Check the network." = "No se pudo buscar actualizaciones. Revisa la red.";
+"Macap %@ is up to date" = "Macap %@ está actualizado";
+"Download New Version %@…" = "Descargar la nueva versión %@…";
+"Check for Updates…" = "Buscar actualizaciones…";
+"Check for Updates Automatically" = "Buscar actualizaciones automáticamente";

@@ -170,3 +170,10 @@
 "Sharp" = "स्पष्ट";
 "Interpolates 9 small tiles at about 2.75K. A little sharper than Balanced, less headroom." = "9 छोटी टाइलों में लगभग 2.75K पर इंटरपोलेट करता है। संतुलित से थोड़ा अधिक स्पष्ट, कम गुंजाइश।";
 "Press 1–5 to switch" = "बदलने के लिए 1–5 दबाएँ";
+"Version %@ is available" = "संस्करण %@ उपलब्ध है";
+"Help › Download New Version" = "सहायता › नया संस्करण डाउनलोड करें";
+"Could not check for updates. Check the network." = "अपडेट की जाँच नहीं हो सकी। नेटवर्क जाँचें।";
+"Macap %@ is up to date" = "Macap %@ नवीनतम है";
+"Download New Version %@…" = "नया संस्करण %@ डाउनलोड करें…";
+"Check for Updates…" = "अपडेट की जाँच करें…";
+"Check for Updates Automatically" = "अपडेट की अपने-आप जाँच करें";

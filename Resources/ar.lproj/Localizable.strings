@@ -170,3 +170,10 @@
 "Sharp" = "حاد";
 "Interpolates 9 small tiles at about 2.75K. A little sharper than Balanced, less headroom." = "يستوفي 9 أجزاء صغيرة بدقة 2.75K تقريبًا. أوضح قليلًا من المتوازن، بهامش أقل.";
 "Press 1–5 to switch" = "اضغط 1–5 للتبديل";
+"Version %@ is available" = "الإصدار %@ متاح";
+"Help › Download New Version" = "المساعدة › تنزيل الإصدار الجديد";
+"Could not check for updates. Check the network." = "تعذر التحقق من التحديثات. تحقق من الشبكة.";
+"Macap %@ is up to date" = "Macap %@ محدّث";
+"Download New Version %@…" = "تنزيل الإصدار الجديد %@…";
+"Check for Updates…" = "التحقق من التحديثات…";
+"Check for Updates Automatically" = "التحقق من التحديثات تلقائيًا";

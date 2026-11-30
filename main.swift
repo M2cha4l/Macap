@@ -102,7 +102,7 @@ enum UIRegions: String {
 enum Prefs {
     static let enabled: Bool = {
         let args = CommandLine.arguments
-        if args.contains("--selftest") || args.contains("--list") || args.contains("--file") || args.contains("--replay") || args.contains("--soak") { return false }
+        if args.contains("--selftest") || args.contains("--list") || args.contains("--file") || args.contains("--replay") || args.contains("--soak") || args.contains("--check-update") { return false }
         if ProcessInfo.processInfo.environment["CI_HEADLESS"] == "1" { return false }
         return true
     }()
@@ -351,7 +351,7 @@ func fourCC(_ v: OSType) -> String {
     return String(bytes: b, encoding: .ascii) ?? "\(v)"
 }
 
-if !opts.list && !opts.selftest && !CommandLine.arguments.contains("--replay") && !CommandLine.arguments.contains("--soak") { Log.shared.open(opts.log) }   // replay must not rotate the running app's log
+if !opts.list && !opts.selftest && !CommandLine.arguments.contains("--replay") && !CommandLine.arguments.contains("--soak") && !CommandLine.arguments.contains("--check-update") { Log.shared.open(opts.log) }   // replay must not rotate the running app's log
 
 // Experiment (--gpu-awake). Measured outside the app: with the GPU idle ~25 ms between pictures the motion
 // network takes 7-8 ms and wobbles; with the GPU kept busy by a trivial copy it takes 3-5 ms and is steady.
@@ -2921,6 +2921,103 @@ func runSystemReplay(_ dirs: ArraySlice<String>, _ out: String?) {
 }
 
 if runReplay() { exit(0) }
+
+// MARK: - Update check
+
+/// Asks GitHub for the latest release at most once a day and says when it is newer than this copy. It sends one plain
+/// GET with no user data, downloads nothing and installs nothing; the player follows the link.
+enum UpdateCheck {
+    static let releasesPage = URL(string: "https://github.com/M2cha4l/Macap/releases/latest")!
+    private static let api = URL(string: "https://api.github.com/repos/M2cha4l/Macap/releases/latest")!
+    private static var ud: UserDefaults { .standard }
+    static var enabled: Bool {
+        get { ud.object(forKey: "pref.updateCheck") as? Bool ?? true }
+        set { ud.set(newValue, forKey: "pref.updateCheck") }
+    }
+    static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
+    /// The newer release found by the last check, if any.
+    private(set) static var newer: (version: String, url: URL)?
+
+    static func isNewer(_ a: String, than b: String) -> Bool {
+        let x = a.split(separator: ".").map { Int($0) ?? 0 }, y = b.split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(x.count, y.count) {
+            let p = i < x.count ? x[i] : 0, q = i < y.count ? y[i] : 0
+            if p != q { return p > q }
+        }
+        return false
+    }
+
+    /// Fetches the latest release; calls back on the main queue with (version, page) or nil on any failure.
+    static func fetch(_ done: @escaping ((version: String, url: URL)?) -> Void) {
+        var req = URLRequest(url: api, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("Macap", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { data, resp, _ in
+            var found: (version: String, url: URL)?
+            if (resp as? HTTPURLResponse)?.statusCode == 200, let data,
+               let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let tag = j["tag_name"] as? String {
+                let v = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+                found = (v, (j["html_url"] as? String).flatMap(URL.init(string:)) ?? releasesPage)
+            }
+            DispatchQueue.main.async { done(found) }
+        }.resume()
+    }
+
+    /// At launch: checks when the last check is a day old, else reuses its answer. Calls back with a message to show,
+    /// or nil when there is nothing new.
+    static func atLaunch(_ say: @escaping (String) -> Void) {
+        guard Prefs.enabled, enabled else { return }
+        let announce = { (v: String, url: URL) in
+            guard isNewer(v, than: current) else { return }
+            newer = (v, url)
+            Log.shared.line("update available: \(v) (this copy \(current))")
+            say(tr("新版本 %@ 可以下载", "Version %@ is available", v) + "\u{3000}\u{3000}" + tr("帮助 › 下载新版本", "Help › Download New Version"))
+        }
+        let last = ud.double(forKey: "pref.updateCheckedAt")
+        if Date().timeIntervalSince1970 - last < 86_400 {
+            if let v = ud.string(forKey: "pref.updateLatest") { announce(v, releasesPage) }
+            return
+        }
+        fetch { r in
+            guard let r else { return }
+            ud.set(Date().timeIntervalSince1970, forKey: "pref.updateCheckedAt")
+            ud.set(r.version, forKey: "pref.updateLatest")
+            announce(r.version, r.url)
+        }
+    }
+
+    /// From the Help menu: checks now and always answers.
+    static func now(_ say: @escaping (String) -> Void) {
+        fetch { r in
+            guard let r else { say(tr("检查更新失败，请检查网络", "Could not check for updates. Check the network.")); return }
+            if Prefs.enabled {
+                ud.set(Date().timeIntervalSince1970, forKey: "pref.updateCheckedAt")
+                ud.set(r.version, forKey: "pref.updateLatest")
+            }
+            if isNewer(r.version, than: current) {
+                newer = r
+                say(tr("新版本 %@ 可以下载", "Version %@ is available", r.version) + "\u{3000}\u{3000}" + tr("帮助 › 下载新版本", "Help › Download New Version"))
+            } else {
+                say(tr("已经是最新版本 %@", "Macap %@ is up to date", current))
+            }
+        }
+    }
+}
+
+/// `--check-update [as <version>]`: prints the latest release and whether it is newer than this copy (or <version>).
+if let at = CommandLine.arguments.firstIndex(of: "--check-update") {
+    let args = CommandLine.arguments
+    let mine = at + 2 < args.count && args[at + 1] == "as" ? args[at + 2] : UpdateCheck.current
+    let sem = DispatchSemaphore(value: 0)
+    var line = "update check failed"
+    UpdateCheck.fetch { r in
+        if let r { line = "latest \(r.version) (\(r.url.absoluteString)), this copy \(mine), newer: \(UpdateCheck.isNewer(r.version, than: mine) ? "yes" : "no")" }
+        sem.signal()
+    }
+    while sem.wait(timeout: .now() + 0.05) == .timedOut { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+    print(line)
+    exit(0)
+}
 
 /// `--soak <minutes> <sample dir>... [--rife <tier>]`: plays the samples as one endless 30 fps stream through one engine,
 /// from a recycled buffer pool as a capture card does, and prints engine time once a minute. Reproduces slowdowns that
@@ -5653,6 +5750,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func fillHelpMenu(_ menu: NSMenu) {
         addItem(tr("保存最近 1 秒画面", "Save Last Second"), #selector(menuSaveSample(_:)), key: "s", to: menu)
         addItem(tr("显示日志", "Show Log"), #selector(menuRevealLog(_:)), to: menu)
+        menu.addItem(.separator())
+        if let n = UpdateCheck.newer {
+            addItem(tr("下载新版本 %@…", "Download New Version %@…", n.version), #selector(menuDownloadUpdate(_:)), to: menu)
+        }
+        addItem(tr("检查更新…", "Check for Updates…"), #selector(menuCheckUpdate(_:)), to: menu)
+        addItem(tr("自动检查更新", "Check for Updates Automatically"), #selector(menuToggleUpdateCheck(_:)), on: UpdateCheck.enabled, to: menu)
+    }
+
+    @objc private func menuDownloadUpdate(_ sender: NSMenuItem) {
+        NSWorkspace.shared.open(UpdateCheck.newer?.url ?? UpdateCheck.releasesPage)
+    }
+
+    @objc private func menuCheckUpdate(_ sender: NSMenuItem) {
+        UpdateCheck.now { [weak self] msg in self?.showStatus(msg, force: true) }
+    }
+
+    @objc private func menuToggleUpdateCheck(_ sender: NSMenuItem) {
+        UpdateCheck.enabled.toggle()
     }
 
     @objc private func menuToggleUIRegions(_ sender: NSMenuItem) {
@@ -5882,6 +5997,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func begin() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+            UpdateCheck.atLaunch { [weak self] msg in self?.showStatus(msg, force: true) }
+        }
         if ProcessInfo.processInfo.environment["CI_HEADLESS"] == "1" {
             if opts.fileExplicit && opts.file.isEmpty { Log.shared.line("--file path is empty"); NSApp.terminate(nil); return }
             guard !opts.fileExplicit ? pipeline.start() : pipeline.startFile(opts.file) else { NSApp.terminate(nil); return }
@@ -5907,6 +6025,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let initialRect = defaultWindowedRect(on: screen)
         savedWindowedFrame = initialRect
         window = KeyWindow(contentRect: initialRect, styleMask: windowedStyleMask, backing: .buffered, defer: false, screen: screen)
+        // A window made in code is released on close by default. The x button then leaves `window` dangling, and
+        // applicationWillTerminate crashed on it (issue #1).
+        window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = NSColor(calibratedWhite: 0.06, alpha: 1.0)
         window.titlebarAppearsTransparent = true
