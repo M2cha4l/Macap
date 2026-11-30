@@ -13,7 +13,7 @@ https://github.com/user-attachments/assets/f1690237-433f-407e-ae71-cc448c58586e
 1. Download the `.dmg` from the [latest release](https://github.com/M2cha4l/Macap/releases/latest), open it, and drag Macap.app to Applications.
 2. Open Macap. Macap is not notarized by Apple, so macOS first says it cannot verify the developer. Click Done, open System Settings › Privacy & Security, scroll to Security, click Open Anyway, and confirm. You do this once.
 3. Allow camera and microphone access.
-4. On macOS 26 or later, Macap starts in Balanced. Press `P` and set the resolution to 2K. On macOS 14–25, press `B` to benchmark instead: after about 3 s, a window shows the settings this Mac can hold, and you can apply them.
+4. Press `B` to benchmark. After about 3 s, a window shows the mode and resolution this Mac can hold, and you can apply them. On an M1 Pro with macOS 26, it picks Balanced at 2K.
 
 ![Macap settings](docs/settings-en.jpg)
 
@@ -74,7 +74,7 @@ A steady 60 fps needs each picture in about 33 ms. Measured on an M1 Pro with 2K
 | Sharp | about 34 ms | too slow: about 4 pictures skipped per second |
 | Quality | not measured | needs a faster Mac |
 
-On a faster Mac, try Sharp or Quality and watch the stats bar (`H`): the frame rate must stay near 60.
+Press `B` to find the best mode for your Mac. It times each mode, about 3 s in all, and picks the highest one that needs 30 ms or less per picture. The rest of the 33 ms is for capture and display. After you apply it, watch the stats bar (`H`): the frame rate must stay near 60.
 
 ### macOS 14–25: RIFE
 
@@ -93,7 +93,7 @@ macOS 14–25 has no system interpolation, so Macap uses RIFE on the GPU instead
 | `P` | Show or hide Settings. Settings stay open while there is no picture. `←` `→` select, `↑` `↓` change, `Return` OK, `Esc` back |
 | `F` / `⌘F` / double-click | Fullscreen or window |
 | Right-click / `M` | Pop-up menu |
-| `B` | Benchmark (RIFE, macOS 14–25) |
+| `B` | Benchmark: find the mode and resolution this Mac can hold |
 | `1`–`5` | Passthrough, Fast, Balanced, Sharp, Quality (macOS 14–25: `1`–`4`, without Sharp) |
 | `X` | MetalFX on or off |
 | `K` | Sharpen: Off / Normal / Strong |

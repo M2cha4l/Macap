@@ -102,7 +102,7 @@ enum UIRegions: String {
 enum Prefs {
     static let enabled: Bool = {
         let args = CommandLine.arguments
-        if args.contains("--selftest") || args.contains("--list") || args.contains("--file") || args.contains("--replay") || args.contains("--soak") || args.contains("--check-update") { return false }
+        if args.contains("--selftest") || args.contains("--list") || args.contains("--file") || args.contains("--replay") || args.contains("--soak") || args.contains("--check-update") || args.contains("--benchmark") { return false }
         if ProcessInfo.processInfo.environment["CI_HEADLESS"] == "1" { return false }
         return true
     }()
@@ -351,7 +351,7 @@ func fourCC(_ v: OSType) -> String {
     return String(bytes: b, encoding: .ascii) ?? "\(v)"
 }
 
-if !opts.list && !opts.selftest && !CommandLine.arguments.contains("--replay") && !CommandLine.arguments.contains("--soak") && !CommandLine.arguments.contains("--check-update") { Log.shared.open(opts.log) }   // replay must not rotate the running app's log
+if !opts.list && !opts.selftest && !CommandLine.arguments.contains("--replay") && !CommandLine.arguments.contains("--soak") && !CommandLine.arguments.contains("--check-update") && !CommandLine.arguments.contains("--benchmark") { Log.shared.open(opts.log) }   // replay must not rotate the running app's log
 
 // Experiment (--gpu-awake). Measured outside the app: with the GPU idle ~25 ms between pictures the motion
 // network takes 7-8 ms and wobbles; with the GPU kept busy by a trivial copy it takes 3-5 ms and is steady.
@@ -2439,6 +2439,25 @@ final class RawUVCCapture {
             }
         }
 
+        if #available(macOS 26.0, *) {
+            typealias B = SystemBenchmark
+            func picked(_ p50s: [Double]) -> String {
+                let e = zip(B.plan, p50s).map { B.Entry(mode: $0.0.mode, maxWidth: $0.0.maxWidth, p50: $0.1, p95: $0.1, verdict: B.verdict(p50: $0.1, p95: $0.1)) }
+                let (b, a) = B.pick(e)
+                return "\(b?.mode.title ?? "-")/\(a?.mode.title ?? "-")"
+            }
+            let cases: [([Double], (Mode?, Mode?))] = [
+                ([9, 26, 36, 40], (.tiled, nil)),            // M1 Pro
+                ([9, 26, 32, 40], (.tiled, .tiledMid)),      // Sharp only just misses
+                ([9, 20, 24, 27], (.tiledHigh, nil)),        // fast chip: everything fits
+                ([9, 32, 40, 50], (.single, .tiled)),        // Balanced only just misses
+                ([40, 50, 60, 70], (nil, nil)),              // nothing fits
+            ]
+            for (p50s, want) in cases where picked(p50s) != "\(want.0?.title ?? "-")/\(want.1?.title ?? "-")" {
+                fputs("SELFTEST FAIL: system benchmark pick for \(p50s) gave \(picked(p50s))\n", stderr); return false
+            }
+        }
+
         if ProcessInfo.processInfo.environment["CI_BENCH_ALL"] == "1" {
             let rep = HardwareBenchmark.run()
             if rep.entries.count != 9 {
@@ -2677,7 +2696,7 @@ enum HardwareBenchmark {
         }
     }
 
-    private static func sysctlString(_ name: String) -> String {
+    static func sysctlString(_ name: String) -> String {
         var size: Int = 0
         guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 1 else { return "" }
         var buf = [CChar](repeating: 0, count: size)
@@ -2806,6 +2825,154 @@ enum HardwareBenchmark {
 
         return Report(chipName: chip, modelIdentifier: hwModel, entries: allEntries, recommended: bestFallback, alternativeNote: altNote)
     }
+}
+
+/// What the benchmark dialog shows, and the preset its Apply button sets.
+struct BenchmarkResult {
+    let summary: String
+    let preset: (mode: Mode, maxWidth: Int)?
+}
+
+// MARK: - System interpolation benchmark (macOS 26)
+
+/// Times each system mode on synthetic moving pictures over the path the live pipeline runs per picture (scale, cut,
+/// engine, stitch), each at the resolution it is meant for, and recommends the sharpest mode that holds 60 fps.
+@available(macOS 26.0, *)
+enum SystemBenchmark {
+    /// A new picture arrives every 33.3 ms. Inside the app on an M1 Pro (3 runs): Balanced p50 26.5–27.8, p95 27–32 ms,
+    /// and live it holds 60 fps; Sharp p50 37–40 ms, and live it skips about 4 pictures/s. `--benchmark` without a
+    /// window reads about 2 ms lower.
+    static let stableP50Ms = 30.0, stableP95Ms = 34.0, marginalP50Ms = 33.0
+    static let plan: [(mode: Mode, maxWidth: Int)] = [(.single, 1920), (.tiled, 2560), (.tiledMid, 2560), (.tiledHigh, 0)]
+
+    enum Verdict { case stable, marginal, tooSlow, notRun }
+    struct Entry {
+        let mode: Mode, maxWidth: Int, p50: Double, p95: Double, verdict: Verdict
+        var label: String { "\(mode.title) (\(maxWidth == 0 ? "4K" : maxWidth == 2560 ? "2K" : "1080p"))" }
+    }
+
+    static func verdict(p50: Double, p95: Double) -> Verdict {
+        if p50 <= stableP50Ms && p95 <= stableP95Ms { return .stable }
+        return p50 <= marginalP50Ms ? .marginal : .tooSlow
+    }
+
+    /// Two NV12 pictures of blocky texture, the second shifted 12 px right and 6 px down.
+    private static func pictures(_ w: Int, _ h: Int) -> [CVPixelBuffer] {
+        (0..<2).compactMap { idx in
+            var pb: CVPixelBuffer?
+            CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                                [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] as CFDictionary, &pb)
+            guard let pb else { return nil }
+            CVPixelBufferLockBaseAddress(pb, [])
+            let y = CVPixelBufferGetBaseAddressOfPlane(pb, 0)!.assumingMemoryBound(to: UInt8.self)
+            let uv = CVPixelBufferGetBaseAddressOfPlane(pb, 1)!.assumingMemoryBound(to: UInt8.self)
+            let yb = CVPixelBufferGetBytesPerRowOfPlane(pb, 0), ub = CVPixelBufferGetBytesPerRowOfPlane(pb, 1)
+            for r in 0..<h {
+                let row = y + r * yb, by = (r + idx * 6) / 16
+                for c in 0..<w {
+                    let bx = (c + idx * 12) / 16
+                    row[c] = UInt8(truncatingIfNeeded: 16 + ((bx &* 73 ^ by &* 151) &* 2654435761) >> 24 % 220)
+                }
+            }
+            for r in 0..<(h / 2) { memset(uv + r * ub, 128, w) }
+            CVPixelBufferUnlockBaseAddress(pb, [])
+            return pb
+        }
+    }
+
+    /// Engine time per picture, ms, for one mode at one source size. Stops early when it is clearly too slow.
+    private static func time(_ mode: Mode, _ w: Int, _ h: Int) -> [Double] {
+        let pics = pictures(w, h)
+        guard pics.count == 2 else { return [] }
+        let warmup = 4, count = 24
+        var took: [Double] = []
+        var step: ((CVPixelBuffer, Int) -> Bool)?
+        if mode == .single, let it = Interpolator(sourceWidth: w, sourceHeight: h) {
+            var prev: CVPixelBuffer?
+            step = { src, k in
+                guard let s = it.prepare(src) else { return false }
+                if let p = prev, it.midpoint(previous: p, current: s, previousPTS: CMTime(value: CMTimeValue(k - 1), timescale: 30),
+                                             currentPTS: CMTime(value: CMTimeValue(k), timescale: 30)) == nil { return false }
+                prev = s; return true
+            }
+        } else if mode.isTiled, let it = TiledInterpolator(mode.grid) {
+            var prev: [CVPixelBuffer]?
+            step = { src, k in
+                guard let work = it.work(from: src), let tiles = it.crop(work) else { return false }
+                if let p = prev, it.midpoint(previous: p, current: tiles, previousPTS: CMTime(value: CMTimeValue(k - 1), timescale: 30),
+                                             currentPTS: CMTime(value: CMTimeValue(k), timescale: 30), like: work) == nil { return false }
+                prev = tiles; return true
+            }
+        }
+        guard let step else { return [] }
+        for k in 0..<(warmup + count) {
+            let t0 = CACurrentMediaTime()
+            guard step(pics[k % 2], k) else { return [] }
+            if k > warmup { took.append((CACurrentMediaTime() - t0) * 1000) }
+            if took.count >= 5 && percentile(took, 0.5) > 45 { break }
+        }
+        return took
+    }
+
+    /// The highest stable mode (else the highest marginal one), and a higher mode that only just misses.
+    static func pick(_ entries: [Entry]) -> (best: Entry?, alternative: Entry?) {
+        guard let i = entries.lastIndex(where: { $0.verdict == .stable }) ?? entries.lastIndex(where: { $0.verdict == .marginal }) else { return (nil, nil) }
+        return (entries[i], entries[(i + 1)...].last { $0.verdict == .marginal })
+    }
+
+    static func run(onProgress: ((String) -> Void)? = nil) -> BenchmarkResult {
+        var entries: [Entry] = []
+        var slower = false
+        for p in plan {
+            if slower { entries.append(Entry(mode: p.mode, maxWidth: p.maxWidth, p50: 0, p95: 0, verdict: .notRun)); continue }
+            onProgress?(tr("测速：", "Benchmark: ") + p.mode.title + "…")
+            let (w, h) = p.maxWidth == 0 ? (3840, 2160) : p.maxWidth == 2560 ? (2560, 1440) : (1920, 1080)
+            let took = autoreleasepool { time(p.mode, w, h) }
+            let p50 = took.isEmpty ? 999 : percentile(took, 0.5), p95 = took.isEmpty ? 999 : percentile(took, 0.95)
+            let v = verdict(p50: p50, p95: p95)
+            entries.append(Entry(mode: p.mode, maxWidth: p.maxWidth, p50: p50, p95: p95, verdict: v))
+            slower = v == .tooSlow   // the modes are in order of cost: skip the rest
+        }
+        let (best, alternative) = pick(entries)
+
+        let chip = HardwareBenchmark.sysctlString("machdep.cpu.brand_string"), model = HardwareBenchmark.sysctlString("hw.model")
+        var lines = [tr("芯片：", "Chip: ") + (chip.isEmpty ? "Apple Silicon" : chip) + (model.isEmpty ? "" : " (\(model))"),
+                     String(format: tr("系统补帧。稳定 60 帧需要每张 ≤ %.0f ms", "System interpolation. A steady 60 fps needs ≤ %.0f ms per picture"), stableP50Ms),
+                     ""]
+        for e in entries {
+            switch e.verdict {
+            case .notRun: lines.append(e.label + tr("：没有测，比上一档更慢", ": not run, slower than the mode above"))
+            default:
+                let word = e.verdict == .stable ? tr("稳定", "stable") : e.verdict == .marginal ? tr("勉强", "marginal") : tr("太慢", "too slow")
+                lines.append(String(format: "%@: %.1f ms (p95 %.1f) %@", e.label, e.p50, e.p95, word))
+            }
+        }
+        lines.append("")
+        if let best {
+            lines.append(tr("推荐：", "Recommended: ") + best.label)
+            if let alternative {
+                lines.append(tr("备选：", "Alternative: ") + alternative.label + tr("，复杂场景会跳过一些画面", ", skips some pictures in busy scenes"))
+            }
+        } else {
+            lines.append(tr("推荐：", "Recommended: ") + Mode.pass.title)
+        }
+        Log.shared.line("system benchmark: " + entries.map { $0.verdict == .notRun ? $0.label + " not run" : String(format: "%@ p50 %.1f p95 %.1f", $0.label, $0.p50, $0.p95) }.joined(separator: " | "))
+        return BenchmarkResult(summary: lines.joined(separator: "\n"), preset: best.map { ($0.mode, $0.maxWidth) })
+    }
+}
+
+/// Benchmarks the engine this Mac uses: the system modes on macOS 26, RIFE before.
+func runBenchmark(onProgress: ((String) -> Void)? = nil) -> BenchmarkResult {
+    if #available(macOS 26.0, *), Mode.systemAvailable { return SystemBenchmark.run(onProgress: onProgress) }
+    let rep = HardwareBenchmark.run(onProgress: onProgress)
+    Log.shared.line("hardware benchmark completed:\n" + rep.formattedSummary())
+    return BenchmarkResult(summary: rep.formattedSummary(), preset: rep.recommended.map { ($0.mode, $0.maxWidth) })
+}
+
+/// `--benchmark`: print the benchmark this Mac's engine gets, without a window. Close Macap first, or it shares the engine.
+if CommandLine.arguments.contains("--benchmark") {
+    print(runBenchmark().summary)
+    exit(0)
 }
 
 if opts.selftest {
@@ -3093,10 +3260,16 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     private var busySkips = 0   // new game pictures skipped because interpolation was still busy (not the game's own drops)
     private let benchLock = NSLock()
     private var _benchmarkPaused = false
+    /// File input decodes in one loop that holds `queue` until the file ends; it takes this lock around each picture.
+    private var feedingFile = false
+    private let fileFrameLock = NSLock()
     func setBenchmarkPaused(_ paused: Bool) {
         benchLock.lock(); _benchmarkPaused = paused; benchLock.unlock()
-        if paused {
-            queue.sync {} // drain any in-flight GPU interpolation before benchmarking
+        // Drain the picture in flight before benchmarking. `queue.sync` would wait forever behind the file loop.
+        if feedingFile {
+            fileFrameLock.lock(); if !paused { resetTiming() }; fileFrameLock.unlock()
+        } else if paused {
+            queue.sync {}
         } else {
             queue.async { self.resetTiming() }
         }
@@ -4003,6 +4176,7 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             usleep(400_000)   // let the last frames reach the screen
             DispatchQueue.main.async { NSApp.terminate(nil) }
         }
+        feedingFile = true
         queue.async {
             var next = CMTimeGetSeconds(hostNow()) + 0.5
             while !self.isStopping {
@@ -4016,7 +4190,10 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
                     // between pictures. Stamping `now` let one slow frame look like a held picture, which made
                     // the next frame slower still.
                     let pts = CMTime(seconds: next, preferredTimescale: 1_000_000_000)
-                    self.handle(pb, pts: pts, arrival: hostNow())
+                    self.fileFrameLock.lock()
+                    self.benchLock.lock(); let paused = self._benchmarkPaused; self.benchLock.unlock()
+                    if !paused { self.handle(pb, pts: pts, arrival: hostNow()) }
+                    self.fileFrameLock.unlock()
                 }
                 next += interval
             }
@@ -5677,7 +5854,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         for m in Mode.byKey {
             addItem(m.title, #selector(menuSelectMode(_:)), key: String(m.key), on: cur == m, to: menu).tag = m.rawValue
         }
-        guard !Mode.systemAvailable else { return }   // the benchmark times RIFE only
         menu.addItem(.separator())
         addItem(runningBenchmark ? tr("测速中…", "Benchmarking…") : tr("测速…", "Benchmark…"), #selector(menuRunBenchmark(_:)), key: "b",
                 enabled: !runningBenchmark && !installingHelper, to: menu)
@@ -5862,21 +6038,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func runHardwareBenchmarkDialog() {
         guard !runningBenchmark && !installingHelper else { return }
-        if Mode.systemAvailable {
-            showStatus(tr("测速只测 RIFE；系统补帧请看画面上的统计（H）", "The benchmark times RIFE only; for system interpolation see the stats bar (H)"), force: true)
-            return
-        }
         runningBenchmark = true
         cardMenu.reload()
         showStatus(tr("测速中，约 3 秒…", "Benchmarking, about 3 s…"), force: true)
 
         DispatchQueue.global(qos: .userInitiated).async {
             self.pipeline.setBenchmarkPaused(true)
-            let rep = HardwareBenchmark.run { step in
+            let result = runBenchmark { step in
                 DispatchQueue.main.async { self.showStatus(step, force: true) }
             }
             self.pipeline.setBenchmarkPaused(false)
-            Log.shared.line("hardware benchmark completed:\n" + rep.formattedSummary())
 
             DispatchQueue.main.async {
                 self.runningBenchmark = false
@@ -5887,8 +6058,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 let alert = NSAlert()
                 alert.alertStyle = .informational
                 alert.messageText = tr("测速结果", "Benchmark Results")
-                alert.informativeText = rep.formattedSummary()
-                if rep.recommended != nil {
+                alert.informativeText = result.summary
+                if result.preset != nil {
                     alert.addButton(withTitle: tr("应用推荐", "Apply"))
                     alert.addButton(withTitle: tr("保持不变", "Keep Current"))
                 } else {
@@ -5899,7 +6070,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 self.window?.level = self.desiredWindowLevel
                 self.window?.makeKeyAndOrderFront(nil)
 
-                if resp == .alertFirstButtonReturn, let rec = rep.recommended {
+                if resp == .alertFirstButtonReturn, let rec = result.preset {
                     self.pipeline.applyRecommendedPreset(mode: rec.mode, maxWidth: rec.maxWidth)
                     self.cardMenu.reload()
                 } else {

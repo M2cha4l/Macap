@@ -166,7 +166,6 @@
 "Interpolates the whole picture at 720p. Fastest, softest picture." = "画面全体を 720p で補間します。最も速く、画質は最も柔らかいです。";
 "Interpolates 4 tiles at about 2.5K. Recommended, with 2K resolution." = "4 つのタイルに分けて約 2.5K で補間します。おすすめ。解像度は 2K と組み合わせます。";
 "Interpolates 9 tiles at about 3K. Needs 4K resolution and a faster Mac." = "9 つのタイルに分けて約 3K で補間します。4K 解像度と、より速い Mac が必要です。";
-"The benchmark times RIFE only; for system interpolation see the stats bar (H)" = "ベンチマークは RIFE だけを測ります。システム補間は統計バー（H）を見てください";
 "Sharp" = "シャープ";
 "Interpolates 9 small tiles at about 2.75K. A little sharper than Balanced, less headroom." = "9 つの小さなタイルに分けて約 2.75K で補間します。バランスより少し細かく、余裕は小さめです。";
 "Press 1–5 to switch" = "1–5 で切り替え";
@@ -177,3 +176,6 @@
 "Download New Version %@…" = "新しいバージョン %@ をダウンロード…";
 "Check for Updates…" = "アップデートを確認…";
 "Check for Updates Automatically" = "アップデートを自動で確認";
+"System interpolation. A steady 60 fps needs ≤ %.0f ms per picture" = "システム補間。安定した 60 fps には 1 枚あたり %.0f ms 以下が必要";
+": not run, slower than the mode above" = ": 未実行（上のモードより遅い）";
+", skips some pictures in busy scenes" = "、負荷の高い場面で一部の画像を飛ばす";

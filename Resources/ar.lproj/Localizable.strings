@@ -166,7 +166,6 @@
 "Interpolates the whole picture at 720p. Fastest, softest picture." = "يستوفي الصورة كاملة بدقة 720p. الأسرع، والصورة الأنعم.";
 "Interpolates 4 tiles at about 2.5K. Recommended, with 2K resolution." = "يستوفي 4 أجزاء بدقة 2.5K تقريبًا. موصى به، مع دقة 2K.";
 "Interpolates 9 tiles at about 3K. Needs 4K resolution and a faster Mac." = "يستوفي 9 أجزاء بدقة 3K تقريبًا. يحتاج دقة 4K وجهاز Mac أسرع.";
-"The benchmark times RIFE only; for system interpolation see the stats bar (H)" = "اختبار السرعة يقيس RIFE فقط؛ للاستيفاء من النظام انظر شريط الإحصاءات (H)";
 "Sharp" = "حاد";
 "Interpolates 9 small tiles at about 2.75K. A little sharper than Balanced, less headroom." = "يستوفي 9 أجزاء صغيرة بدقة 2.75K تقريبًا. أوضح قليلًا من المتوازن، بهامش أقل.";
 "Press 1–5 to switch" = "اضغط 1–5 للتبديل";
@@ -177,3 +176,6 @@
 "Download New Version %@…" = "تنزيل الإصدار الجديد %@…";
 "Check for Updates…" = "التحقق من التحديثات…";
 "Check for Updates Automatically" = "التحقق من التحديثات تلقائيًا";
+"System interpolation. A steady 60 fps needs ≤ %.0f ms per picture" = "الاستيفاء من النظام. ‏60 إطارًا ثابتة تحتاج ‎≤ %.0f‎ مللي ثانية لكل صورة";
+": not run, slower than the mode above" = ": لم يُختبر، أبطأ من الوضع أعلاه";
+", skips some pictures in busy scenes" = "، يتخطى بعض الصور في المشاهد المزدحمة";
