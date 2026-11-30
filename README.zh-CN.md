@@ -105,6 +105,16 @@ Macap 用 macOS 26 自带的补帧（VideoToolbox）。镜头快速转动时，�
 ./tools/package_dmg.sh      # 干净构建、自检、打包 .dmg
 ```
 
+回放回归测试需要保存过的样本（游戏中按 `S`），只在本机运行。它用全部四种模式回放 `tests/golden/clips.txt` 里的片段，把每张生成的画面与 `~/Library/Application Support/Macap/golden` 里认可过的基线逐字节比较：
+
+```sh
+tools/golden.sh baseline    # 第一次：把当前画面存为基线
+tools/golden.sh check       # 改动之后：完全相同则退出 0，否则生成新旧并排对比的网页
+tools/golden.sh accept      # 看过那个网页、新画面不差于旧画面之后
+```
+
+一次检查约 45 秒。基线存在时，`tools/release.sh` 会在打包前运行它。
+
 ## 已知限制
 
 - 只适合 30 帧游戏。60 帧游戏按 `1` 用直通。

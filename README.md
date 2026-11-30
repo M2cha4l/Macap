@@ -105,6 +105,16 @@ You need the Xcode Command Line Tools. Shaders compile at run time, so Xcode its
 ./tools/package_dmg.sh      # clean build, self-test, package a .dmg
 ```
 
+The replay regression test needs saved samples (press `S` while playing) and runs on your Mac only. It replays the clips in `tests/golden/clips.txt` in all four modes and compares every generated picture byte for byte with an approved baseline in `~/Library/Application Support/Macap/golden`:
+
+```sh
+tools/golden.sh baseline    # once: store the current pictures as the baseline
+tools/golden.sh check       # after a change: exit 0 if identical, else write a page with old and new side by side
+tools/golden.sh accept      # after you looked at that page and the new pictures are as good or better
+```
+
+A check takes about 45 s. `tools/release.sh` runs it before packaging when a baseline exists.
+
 ## Known limits
 
 - Made for 30 fps games. For 60 fps games, press `1` for Passthrough.

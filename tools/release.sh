@@ -8,6 +8,10 @@
 #   1. Set the version in build.sh (CFBundleShortVersionString and a higher CFBundleVersion).
 #   2. Write docs/releases/v1.0.7.md (English, ---, Chinese). The script appends the SHA-256.
 #   3. Commit, push, and wait for CI to pass on that commit.
+#   4. If you keep a replay baseline (tools/golden.sh baseline), the script runs tools/golden.sh check before
+#      packaging (about 45 s). When pictures changed it stops: open the page it prints, and if the new pictures are
+#      as good or better, run tools/golden.sh accept and start the release again. Without a baseline it says so and
+#      continues.
 # The script changes no tracked file.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -56,6 +60,14 @@ step "Build and full self-test (with GPU)"
 ./build.sh >/dev/null
 ./Macap.app/Contents/MacOS/Macap --selftest
 python3 tools/i18n_check.py >/dev/null || fail "translations are incomplete: run python3 tools/i18n_check.py"
+
+step "Replay regression test"
+GOLDEN_BASE="${MACAP_GOLDEN:-$HOME/Library/Application Support/Macap/golden}/baseline/hashes.tsv"
+if [[ -f "$GOLDEN_BASE" ]]; then
+    tools/golden.sh check || fail "generated pictures changed or the check failed. Look at the page above; if the new pictures are as good or better, run tools/golden.sh accept and release again"
+else
+    print "no replay baseline ($GOLDEN_BASE); skipped. Create one with tools/golden.sh baseline"
+fi
 
 step "Package (clean-room build, privacy scans)"
 rm -f "$DMG"
