@@ -47,6 +47,7 @@ struct Options {
     var audioExplicit = false
     var log = NSHomeDirectory() + "/Library/Logs/Macap/stats.log"
     var seconds = 0.0
+    var probeRestarts = 0   // --probe-delivery N: reopen the capture N times, 15 s apart, then quit (saves no settings)
     var maxWidth = 0         // 0 = highest available
     var maxWidthExplicit = false
     var preferCompressed = false // same size: take the format with the highest top frame rate (the MJPEG one on UVC cards)
@@ -78,7 +79,7 @@ enum UpscaleMode: String { case off, metalfx }
 enum Prefs {
     static let enabled: Bool = {
         let args = CommandLine.arguments
-        if args.contains("--selftest") || args.contains("--list") || args.contains("--file") || args.contains("--replay") || args.contains("--check-update") || args.contains("--benchmark") { return false }
+        if args.contains("--selftest") || args.contains("--list") || args.contains("--file") || args.contains("--replay") || args.contains("--check-update") || args.contains("--benchmark") || args.contains("--probe-delivery") { return false }
         if ProcessInfo.processInfo.environment["CI_HEADLESS"] == "1" { return false }
         return true
     }()
@@ -171,6 +172,7 @@ func parseOptions() -> Options {
         case "--audio": o.audio = it.next() ?? ""; o.audioExplicit = true
         case "--log": o.log = it.next() ?? o.log
         case "--seconds": o.seconds = Double(it.next() ?? "") ?? 0
+        case "--probe-delivery": o.probeRestarts = Int(it.next() ?? "") ?? 8
         case "--max-width": o.maxWidth = Int(it.next() ?? "") ?? 0; o.maxWidthExplicit = true
         case "--compressed": o.preferCompressed = true
         case "--raw-usb": o.rawUSB = true; o.rawUSBExplicit = true
@@ -2890,6 +2892,8 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         }
     }
 
+    func restartCaptureForProbe() { restartActiveCapture(statusPrefix: "") }
+
     private func restartActiveCapture(statusPrefix: String) {
         guard opts.file.isEmpty, !switchingSource else { return }
         switchingSource = true
@@ -5433,6 +5437,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         if opts.seconds > 0 {
             DispatchQueue.main.asyncAfter(deadline: .now() + opts.seconds) { NSApp.terminate(nil) }
+        }
+        if opts.probeRestarts > 0 {
+            // Does reopening the capture move the card between its delivery states (fixed ~28 ms vs drifting 6-24 ms)?
+            Log.shared.line("probe: open 0")
+            for k in 1...opts.probeRestarts {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 15.0 * Double(k)) { [weak self] in
+                    Log.shared.line("probe: open \(k)")
+                    self?.pipeline.restartCaptureForProbe()
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15.0 * Double(opts.probeRestarts + 1)) { NSApp.terminate(nil) }
         }
     }
 }
