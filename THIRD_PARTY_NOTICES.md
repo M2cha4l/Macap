@@ -1,34 +1,15 @@
 # Third-party notices
 
-The MIT license in `LICENSE` covers main.swift, build.sh, Package.swift, tools/, Resources/ and the documentation in the repository root. ThirdParty/RifeMetal carries its own licenses, listed below.
+The MIT license in `LICENSE` covers all of Macap: main.swift, build.sh, Package.swift, tools/, Resources/, skills/ and the documentation.
 
-Macap's own code is MIT-licensed (see `LICENSE`). The directory `ThirdParty/RifeMetal` is not
-Macap's work. It is redistributed unchanged from the form in which OpenDuckFrame prepares it.
+Frame interpolation uses `VTLowLatencyFrameInterpolation` (VideoToolbox), which ships with macOS 26. Macap does not redistribute it.
 
-## rife-metal
+## Earlier versions
 
-- Source: https://github.com/cinemore/rife-metal, version 0.1.8, commit `ac6408022eb6bc1a53181f5b2716a9f5ded507c2`
-- License: Apache License 2.0, full text in `ThirdParty/RifeMetal/LICENSE`
-- A Metal implementation of RIFE inference for Apple Silicon. The upstream command-line tool, tests and
-  `swift-argument-parser` dependency are not included.
+Macap 1.0.0 to 1.0.6 also shipped `ThirdParty/RifeMetal` for macOS 14–25. Those releases keep these notices:
 
-## OpenDuckFrame modifications to rife-metal
+- rife-metal 0.1.8 (https://github.com/cinemore/rife-metal): Apache License 2.0.
+- OpenDuckFrame changes to rife-metal (https://github.com/Jun-bao/OpenDuckFrame): MIT, Copyright (c) 2026 OpenDuckFrame contributors, Copyright (c) 2026 Khua contributors.
+- Practical-RIFE 4.25 weights (https://github.com/hzwer/Practical-RIFE): MIT, Copyright (c) 2021 hzwer.
 
-- Source: https://github.com/Jun-bao/OpenDuckFrame (directory `ThirdParty/rife-metal`)
-- License: MIT, Copyright (c) 2026 OpenDuckFrame contributors, Copyright (c) 2026 Khua contributors
-- Changes carried here: the stream I/O patch, the experiment-options patch, the runtime-support patch, the
-  `PaddedFrameConvert` helpers, and the four-stage model derivation. Each file's origin and hash is recorded in
-  `ThirdParty/RifeMetal/source-origin.json`.
-- Macap is a separate program. It is not an OpenDuckFrame release and is not endorsed by its maintainers.
-
-## Practical-RIFE model weights
-
-- Source: https://github.com/hzwer/Practical-RIFE, version 4.25
-- License: MIT, Copyright (c) 2021 hzwer, full text in `ThirdParty/RifeMetal/THIRD-PARTY.md`
-- `ThirdParty/RifeMetal/Sources/RifeMetal/Resources/rife-v4.25.rmw` is the four-stage graph that OpenDuckFrame
-  derives from the v4.25 weights by removing the last block (no retraining). The file keeps the name
-  `rife-v4.25` for compatibility.
-
-## Apple frameworks
-
-Modes 2 and 3 use the system's `VTLowLatencyFrameInterpolation` (VideoToolbox), which ships with macOS.
+The full license texts are in the source of those releases, for example tag `v1.0.6`.

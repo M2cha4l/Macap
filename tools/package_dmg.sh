@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Build a standalone, relocatable, privacy-verified Macap.dmg for Apple Silicon Macs (macOS 14.0+).
+# Build a standalone, relocatable, privacy-verified Macap.dmg for Apple Silicon Macs (macOS 26+).
 #
 # Pre-release gates enforced automatically:
 #   1. privacy_scan.py --selftest (red-then-green guard verification)
@@ -24,13 +24,9 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 
 CLEAN_SRC="$WORK_DIR/Macap-src"
 echo "==> [2/7] Exporting clean source tree into $CLEAN_SRC..."
-if [[ -d "$REPO_ROOT/ThirdParty/RifeMetal" && ! -d "$REPO_ROOT/public" ]]; then
-    mkdir -p "$CLEAN_SRC"
-    # Tracked and new files only: ignored files (build logs, local samples) can hold user paths.
-    git -C "$REPO_ROOT" ls-files -z --cached --others --exclude-standard | rsync -a --from0 --files-from=- "$REPO_ROOT/" "$CLEAN_SRC/"
-else
-    "$REPO_ROOT/tools/make_public.sh" "$CLEAN_SRC"
-fi
+mkdir -p "$CLEAN_SRC"
+# Tracked and new files only: ignored files (build logs, local samples) can hold user paths.
+git -C "$REPO_ROOT" ls-files -z --cached --others --exclude-standard | rsync -a --from0 --files-from=- "$REPO_ROOT/" "$CLEAN_SRC/"
 
 echo "==> [3/7] Scanning exported source tree for privacy leaks..."
 python3 "$REPO_ROOT/tools/privacy_scan.py" "$CLEAN_SRC"
@@ -43,15 +39,15 @@ echo "==> [4/7] Building standalone Release Macap.app in clean room..."
 
 APP_PATH="$CLEAN_SRC/Macap.app"
 
-echo "==> [5/7] Deleting .build and verifying 100% standalone execution + hardware tier benchmark..."
+echo "==> [5/7] Deleting .build and verifying 100% standalone execution..."
 rm -rf "$CLEAN_SRC/.build"
-CI_BENCH_ALL=1 "$APP_PATH/Contents/MacOS/Macap" --selftest
+"$APP_PATH/Contents/MacOS/Macap" --selftest
 "$APP_PATH/Contents/Resources/helper/macap-uvc-helper" --selftest
 
 if command -v vtool >/dev/null 2>&1; then
     MIN_OS="$(vtool -show-build "$APP_PATH/Contents/MacOS/Macap" | awk '/minos/{print $2; exit}')"
-    if [[ "$MIN_OS" != "14.0" ]]; then
-        echo "ERROR: Expected Mach-O minos 14.0, got '${MIN_OS:-unknown}'" >&2
+    if [[ "$MIN_OS" != "26.0" ]]; then
+        echo "ERROR: Expected Mach-O minos 26.0, got '${MIN_OS:-unknown}'" >&2
         exit 1
     fi
 fi
@@ -77,8 +73,8 @@ ln -s /Applications "$STAGE_DIR/Applications"
 echo "Macap v$VERSION" > "$STAGE_DIR/使用说明 README.txt"
 cat >> "$STAGE_DIR/使用说明 README.txt" <<'TXT'
 
-需要 Apple Silicon Mac（M1 到 M5），macOS 14 或更新。
-Requires an Apple Silicon Mac (M1 to M5) with macOS 14 or later.
+需要 Apple Silicon Mac（M1 到 M5），macOS 26 或更新。macOS 14–25 请用 1.0.6。
+Requires an Apple Silicon Mac (M1 to M5) with macOS 26 or later. On macOS 14–25, use 1.0.6.
 
 安装
 1. 把 Macap.app 拖进 Applications。
