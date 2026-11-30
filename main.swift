@@ -2369,19 +2369,19 @@ if opts.selftest {
 
 // MARK: - Offline replay of saved samples
 
-/// `--replay <sample dir>... [--out <dir>] [--grid c r w h ox oy | --tiles 1|4]`: runs the system engine over saved 1 s
-/// samples and writes, for every pair of consecutive pictures, both originals and the generated one, then the engine
-/// time. Without --out it only times the engine.
+/// `--replay <sample dir>... [--out <dir> [--mid-only]] [--grid c r w h ox oy | --tiles 1|4]`: runs the system engine over
+/// saved 1 s samples and writes, for every pair of consecutive pictures, both originals and the generated one (only the
+/// generated one with --mid-only), then the engine time. Without --out it only times the engine.
 func runReplay() -> Bool {
     let args = CommandLine.arguments
     guard let at = args.firstIndex(of: "--replay") else { return false }
     let dirs = args[(at + 1)...].prefix { !$0.hasPrefix("--") }
     let out = args.firstIndex(of: "--out").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }   // nil: time only
-    runSystemReplay(dirs, out)
+    runSystemReplay(dirs, out, midOnly: args.contains("--mid-only"))
     return true
 }
 
-func runSystemReplay(_ dirs: ArraySlice<String>, _ out: String?) {
+func runSystemReplay(_ dirs: ArraySlice<String>, _ out: String?, midOnly: Bool) {
     struct Meta: Decodable { var width: Int; var height: Int; var frameBytes: Int; var frameCount: Int; var pixelFormat: String }
     if let out { try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true) }
     let tiled = opts.tiles == 1 && opts.grid == nil ? nil : TiledInterpolator(opts.grid ?? Grid.k2)
@@ -2422,7 +2422,8 @@ func runSystemReplay(_ dirs: ArraySlice<String>, _ out: String?) {
             if mid != nil && k > 1 { took.append((CACurrentMediaTime() - t0) * 1000) }
             if let out, let mid, let p = prevShown, let shown {
                 let base = "\(out)/\(name)_\(k)"
-                savePNG(p, base + "_a.png"); savePNG(mid, base + "_mid.png"); savePNG(shown, base + "_b.png")
+                savePNG(mid, base + "_mid.png")
+                if !midOnly { savePNG(p, base + "_a.png"); savePNG(shown, base + "_b.png") }
             }
             prevShown = shown
         }

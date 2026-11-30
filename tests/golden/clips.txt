@@ -1,0 +1,11 @@
+# Clips for tools/golden.sh, by folder name under ~/Library/Application Support/Macap/samples.
+# The script uses the first 6 pictures of each clip. Text after the name is a note.
+20261125-104015_fast_pan_004      1920x1080 source, daylight pan, grass and power lines
+20261126-072330_fast_pan_018      very fast motion, heavy blur, saturated colours
+20261125-103647_stutter_gap_002   HUD minimap, road sign, one 50 ms gap
+20261126-072507_stutter_gap_020   neon sign at night, subtitle, 50 ms gap at a large change
+20261125-105028_occlusion_009     full HUD (minimap, top bar, subtitle), traffic cones, wires
+20261126-072639_occlusion_024     dark club, stair railing, people crossing
+20261125-125039_scene_cut_011     scene cut at picture 3, thin power lines on the sky
+20261126-073201_scene_cut_030     scene cut at picture 3, window lattice (fence-like pattern)
+20261130-081651_manual_02_034     3840x2160 source, fast walk, HUD minimap, fences
