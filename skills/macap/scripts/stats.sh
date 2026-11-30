@@ -8,16 +8,18 @@ log=${1:-$HOME/Library/Logs/Macap/stats.log}
 awk '
 function flush(   n) {
   if (bn == 0) return
-  printf "  ~%3d min  in %5.1f  out %5.1f  engine p50 %5.1f p95 %5.1f ms  late %d  dropped %d%s\n",
-    bstart / 60, bin / bn, bout / bn, (be ? be50 / be : 0), (be ? be95 / be : 0), blate, bdrop, (bchk && bblack > 0.8 * bchk ? "  BLACK PICTURE" : "")
+  printf "  ~%3d min  in %5.1f  out %5.1f  engine p50 %5.1f p95 %5.1f ms  late %d  dropped %d  skipped %d%s\n",
+    bstart / 60, bin / bn, bout / bn, (be ? be50 / be : 0), (be ? be95 / be : 0), blate, bdrop, bskip, (bchk && bblack > 0.8 * bchk ? "  BLACK PICTURE" : "")
+  skipTotal += bskip
   allE += (be ? be50 / be : 0); nE++
   if (be && be50 / be > worst) worst = be50 / be
   if (first == 0 && be) first = be50 / be
   last = (be ? be50 / be : last)
-  bn = bin = bout = be = be50 = be95 = blate = bdrop = bblack = bchk = 0
+  bn = bin = bout = be = be50 = be95 = blate = bdrop = bblack = bchk = bskip = 0
 }
 /^started:/ { print $0; next }
-/^(device|rife mode|upscale|mode|screen|audio|hardware benchmark|reconnected|capture device lost|window source|no matching|sample saved|game content)/ {
+/^(tile mode|interp size)/ { sysmode = 1 }
+/^(device|rife mode|tile mode|interp size|upscale|mode|screen|audio|hardware benchmark|reconnected|capture device lost|window source|no matching|sample saved|game content)/ {
   ev[++nev] = sprintf("  [~%d min] %s", rows / 60, substr($0, 1, 150)); next }
 /^src / {
   rows++
@@ -36,6 +38,13 @@ function flush(   n) {
   match($0, /engine p50 [0-9.]+ p95 [0-9.]+/); split(substr($0, RSTART, RLENGTH), a, " ")
   be++; be50 += a[3]; be95 += a[5]; next
 }
+/^   stages: scale/ && bn > 0 {
+  match($0, /engine [0-9.]+/); v = substr($0, RSTART + 7, RLENGTH - 7) + 0
+  be++; be50 += v; be95 += v; next
+}
+/^   skipped while busy so far/ {
+  v = $6 + 0; if (v >= lastSkip) bskip += v - lastSkip; lastSkip = v; next
+}
 /^   rife check: orig BGRA/ {
   split($0, c, " "); bchk++; if (c[5] + 0 == c[6] + 0 && c[6] + 0 == c[7] + 0 && c[5] + 0 < 20) bblack++; next
 }
@@ -45,6 +54,12 @@ END {
   if (nev > 40) print "  ... " nev - 40 " more"
   if (passRows) printf "passthrough: %d s\n", passRows
   if (nE == 0) { print "verdict: no interpolated stream in this log"; exit }
+  if (sysmode) {
+    printf "verdict (system interpolation): engine first %.1f ms, last %.1f ms, worst bin %.1f ms; pictures skipped while busy: %d\n", first, last, worst, skipTotal
+    if (skipTotal > 30) print "  interpolation too slow for this mode: pick a faster mode (Quality -> Sharp -> Balanced -> Fast)"
+    else print "  the mode holds; where in is under 30, the game itself dropped frames"
+    exit
+  }
   printf "verdict: engine p50 first %.1f ms, last %.1f ms, worst %.1f ms (budget 25.5 ms for 60 fps)\n", first, last, worst
   if (worst > 25.5) print "  engine over budget: pick a faster mode or a lower resolution"
   if (last > first + 4) print "  engine time climbed during the run: see REFERENCE.md, Slowdown over time"

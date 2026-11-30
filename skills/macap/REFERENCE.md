@@ -12,6 +12,21 @@ Give these to the user as steps. They do them once.
 
 ## Tuning table
 
+### macOS 26 and later: system interpolation
+
+Macap uses the interpolation built into macOS. Each picture must be done in about 33 ms; Macap holds two pictures, so a few slow ones are absorbed.
+
+| Mode (key) | Interpolated at | Use with |
+|---|---|---|
+| Fast (`2`) | 1280×720 | any Mac; softest |
+| Balanced (`3`) | 2496×1404, 4 tiles | 2K resolution; the default. An M1 Pro needs 22–24 ms |
+| Sharp (`4`) | 2752×1548, 9 small tiles | 2K resolution on a Max or Ultra. An M1 Pro needs 34 ms: too slow |
+| Quality (`5`) | 3200×1800, 9 tiles | 4K resolution on a Max or Ultra; not measured |
+
+The benchmark (`B`) times RIFE only. Tune these modes from the log instead.
+
+### macOS 14–25: RIFE
+
 60 fps needs every picture within 25.5 ms. Starting points by chip; the benchmark (`B`) and the log decide.
 
 | Mac | Start with |
@@ -31,7 +46,7 @@ Domain `io.github.m2cha4l.macap`. Quit Macap first, then for example `defaults w
 
 | Key | Values |
 |---|---|
-| `pref.mode` | 1 Passthrough, 4 Fast, 6 Balanced, 5 Quality |
+| `pref.mode` | 1 Passthrough. macOS 26+: 2 Fast, 3 Balanced, 8 Sharp, 7 Quality. macOS 14–25: 4 Fast, 6 Balanced, 5 Quality |
 | `pref.maxWidth` | 0 = 4K, 2560 = 2K, 1920 = 1080p |
 | `pref.sharpness` | 0.0–1.0 |
 | `pref.device` | "" = auto, a device name, or `window:com.playstation.RemotePlay` |
@@ -41,7 +56,7 @@ Domain `io.github.m2cha4l.macap`. Quit Macap first, then for example `defaults w
 
 ## Keys
 
-`P` settings · `F` fullscreen · `B` benchmark · `1`–`4` Passthrough, Fast, Balanced, Quality · `X` MetalFX · `K` sharpening · `H` stats bar · `S` save the last second as a sample · `Q` quit.
+`P` settings · `F` fullscreen · `B` benchmark (RIFE) · `1`–`5` Passthrough, Fast, Balanced, Sharp, Quality (macOS 14–25: `1`–`4`, no Sharp) · `X` MetalFX · `K` sharpening · `H` stats bar · `S` save the last second as a sample · `Q` quit.
 
 ## Log
 
@@ -49,7 +64,8 @@ Domain `io.github.m2cha4l.macap`. Quit Macap first, then for example `defaults w
 
 - `in 30.0 fps`: new game pictures per second. `out 60.0 fps`: pictures shown, about 2 × in.
 - `late` / `dropped`: in-between pictures that missed their refresh.
-- `stages all pictures: engine p50 / p95`: interpolation time per picture. Over 25.5 ms means missed pictures.
+- `stages all pictures: engine p50 / p95` (RIFE) or `stages: scale … engine … stitch` (system modes): interpolation time per picture. RIFE over 25.5 ms means missed pictures.
+- `skipped while busy so far N`: new game pictures Macap dropped because interpolation was still busy. If it grows, pick a faster mode. If it stays 0 while `in` is under 30, the game itself drops frames.
 - `rife check: orig BGRA r g b`: mean picture colour. Flat values under 20 mean a black picture.
 - Passthrough lines say `pass-through` and show the signal rate (a 30 fps game on a 60 Hz signal reads 60).
 
@@ -60,7 +76,10 @@ Domain `io.github.m2cha4l.macap`. Quit Macap first, then for example `defaults w
 | BLACK PICTURE bins, `in` about 30 | The card gets no game picture | PS5 awake? HDMI in **HDMI IN**? HDCP off? 60 Hz, no HDR/VRR/120 Hz? |
 | `no matching video device` | macOS does not see the card | Replug USB-C at both ends, try another port, no hub. `system_profiler SPCameraDataType` must list the card. |
 | `capture device lost` | USB link dropped | Same as above; Macap reconnects by itself every 1.5 s. |
-| `in` 25–29 with engine under 25 ms | The game itself drops below 30 fps | Nothing to fix in Macap. |
+| `in` 25–29 and `skipped while busy` stays 0 | The game itself drops below 30 fps (GTA V on PS5 goes to 26–28) | Nothing to fix in Macap. |
+| `skipped while busy` grows | Interpolation too slow for the mode | One step faster mode (Sharp → Balanced → Fast). |
 | `out` far below 2 × in, engine over 25.5 ms | GPU too slow for the setting | One step faster mode or lower resolution. Close GPU-heavy apps (local LLMs, renders). |
 | Slowdown over time: engine p50 climbs by 5+ ms over hours | Fixed in 1.0.2 | Update with `scripts/install.sh`. If it still climbs, switching mode (`1` then `3`) resets it; report the log. |
-| Ghost copies of the compass when turning | Fixed on main after 1.0.2 | Update when a newer release is out. |
+| Ghost copies of the compass when turning | Fixed in 1.0.3 | Update. |
+| Torn, speckled fences or grass when turning (1.0.3) | A HUD check in 1.0.3 | Fixed in 1.0.4; update. |
+| Characters torn or smeared when the camera turns fast | RIFE cannot follow large motion | On macOS 26+, update to 1.0.4: the system interpolation keeps characters whole. |
