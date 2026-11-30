@@ -2839,10 +2839,10 @@ struct BenchmarkResult {
 /// engine, stitch), each at the resolution it is meant for, and recommends the sharpest mode that holds 60 fps.
 @available(macOS 26.0, *)
 enum SystemBenchmark {
-    /// A new picture arrives every 33.3 ms. Inside the app on an M1 Pro (3 runs): Balanced p50 26.5–27.8, p95 27–32 ms,
-    /// and live it holds 60 fps; Sharp p50 37–40 ms, and live it skips about 4 pictures/s. `--benchmark` without a
-    /// window reads about 2 ms lower.
-    static let stableP50Ms = 30.0, stableP95Ms = 34.0, marginalP50Ms = 33.0
+    /// A new picture arrives every 33.3 ms; a two-picture buffer absorbs single slow ones, so the median decides.
+    /// M1 Pro, 13 runs in and out of the app: Balanced p50 25.5–30.8, p95 26–36 ms, and live it holds 60 fps;
+    /// Sharp p50 35.4–39.7 ms, and live it skips about 4 pictures/s.
+    static let stableP50Ms = 31.0, stableP95Ms = 38.0, marginalP50Ms = 33.0
     static let plan: [(mode: Mode, maxWidth: Int)] = [(.single, 1920), (.tiled, 2560), (.tiledMid, 2560), (.tiledHigh, 0)]
 
     enum Verdict { case stable, marginal, tooSlow, notRun }
@@ -2920,6 +2920,11 @@ enum SystemBenchmark {
         return (entries[i], entries[(i + 1)...].last { $0.verdict == .marginal })
     }
 
+    private static func measure(_ mode: Mode, _ w: Int, _ h: Int) -> (p50: Double, p95: Double) {
+        let took = autoreleasepool { time(mode, w, h) }
+        return took.isEmpty ? (999, 999) : (percentile(took, 0.5), percentile(took, 0.95))
+    }
+
     static func run(onProgress: ((String) -> Void)? = nil) -> BenchmarkResult {
         var entries: [Entry] = []
         var slower = false
@@ -2927,8 +2932,11 @@ enum SystemBenchmark {
             if slower { entries.append(Entry(mode: p.mode, maxWidth: p.maxWidth, p50: 0, p95: 0, verdict: .notRun)); continue }
             onProgress?(tr("测速：", "Benchmark: ") + p.mode.title + "…")
             let (w, h) = p.maxWidth == 0 ? (3840, 2160) : p.maxWidth == 2560 ? (2560, 1440) : (1920, 1080)
-            let took = autoreleasepool { time(p.mode, w, h) }
-            let p50 = took.isEmpty ? 999 : percentile(took, 0.5), p95 = took.isEmpty ? 999 : percentile(took, 0.95)
+            var (p50, p95) = measure(p.mode, w, h)
+            if verdict(p50: p50, p95: p95) != .stable {   // a short spike from another app must not cost a mode: try once more
+                let again = measure(p.mode, w, h)
+                if again.p50 < p50 { (p50, p95) = again }
+            }
             let v = verdict(p50: p50, p95: p95)
             entries.append(Entry(mode: p.mode, maxWidth: p.maxWidth, p50: p50, p95: p95, verdict: v))
             slower = v == .tooSlow   // the modes are in order of cost: skip the rest

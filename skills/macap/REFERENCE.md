@@ -23,7 +23,7 @@ Macap uses the interpolation built into macOS. Each picture must be done in abou
 | Sharp (`4`) | 2752×1548, 9 small tiles | 2K resolution on a Max or Ultra. An M1 Pro needs 34 ms: too slow |
 | Quality (`5`) | 3200×1800, 9 tiles | 4K resolution on a Max or Ultra; not measured |
 
-The benchmark (`B`) times these modes in about 3 s and picks the highest one at 30 ms or less per picture (p95 34 ms or less). On an M1 Pro it picks Balanced at 2K. Confirm with the log: `skipped while busy` must stay near 0.
+The benchmark (`B`) times these modes in about 3 s and picks the highest one at 31 ms or less per picture (p95 38 ms or less). If a mode misses, it measures that mode once more and keeps the faster run. On an M1 Pro it picks Balanced at 2K. Confirm with the log: `skipped while busy` must stay near 0.
 
 ### macOS 14–25: RIFE
 

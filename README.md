@@ -74,7 +74,7 @@ A steady 60 fps needs each picture in about 33 ms. Measured on an M1 Pro with 2K
 | Sharp | about 34 ms | too slow: about 4 pictures skipped per second |
 | Quality | not measured | needs a faster Mac |
 
-Press `B` to find the best mode for your Mac. It times each mode, about 3 s in all, and picks the highest one that needs 30 ms or less per picture. The rest of the 33 ms is for capture and display. After you apply it, watch the stats bar (`H`): the frame rate must stay near 60.
+Press `B` to find the best mode for your Mac. It times each mode, about 3 s in all, and picks the highest one that needs 31 ms or less per picture. The rest of the 33 ms is for capture and display. After you apply it, watch the stats bar (`H`): the frame rate must stay near 60.
 
 ### macOS 14–25: RIFE
 
