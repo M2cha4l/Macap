@@ -83,3 +83,4 @@ Domain `io.github.m2cha4l.macap`. Quit Macap first, then for example `defaults w
 | Ghost copies of the compass when turning | Fixed in 1.0.3 | Update. |
 | Torn, speckled fences or grass when turning (1.0.3) | A HUD check in 1.0.3 | Fixed in 1.0.4; update. |
 | Characters torn or smeared when the camera turns fast | RIFE cannot follow large motion | On macOS 26+, update to 1.0.4: the system interpolation keeps characters whole. |
+| "Macap quit unexpectedly" after clicking the window's close button | 1.0.0–1.0.4 freed the window on close, then used it while quitting | Fixed in 1.0.5; update. Quitting with ⌘Q did not crash. |

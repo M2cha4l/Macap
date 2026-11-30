@@ -17,6 +17,8 @@ https://github.com/user-attachments/assets/f1690237-433f-407e-ae71-cc448c58586e
 
 ![Macap settings](docs/settings-en.jpg)
 
+**Updates:** from 1.0.5, Macap checks GitHub for a new release once a day. It sends one request to `api.github.com` and no data about you or your Mac. If a new version is out, Macap shows a message and adds Help › Download New Version. To check now, choose Help › Check for Updates…. To stop the daily check, turn off Help › Check for Updates Automatically.
+
 ### Let an AI agent install and tune it
 
 The repo includes an agent skill, [`skills/macap`](skills/macap/SKILL.md). The agent installs the latest release, verifies the download, and tunes the mode and resolution from Macap's log. It never uses admin rights. You still click the macOS permission prompts and change the PS5 settings yourself.

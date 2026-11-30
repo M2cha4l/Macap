@@ -17,6 +17,8 @@ https://github.com/user-attachments/assets/f1690237-433f-407e-ae71-cc448c58586e
 
 ![Macap 设置界面](docs/settings-zh.jpg)
 
+**更新**：从 1.0.5 起，Macap 每天在 GitHub 上检查一次新版本。它只向 `api.github.com` 发一个请求，不发送任何关于你或这台 Mac 的数据。有新版本时，Macap 会显示提示，并在「帮助」菜单里加上「下载新版本」。要马上检查，选 帮助 › 检查更新…。要关掉每天的检查，取消勾选 帮助 › 自动检查更新。
+
 ### 让 AI 帮你安装和调设置
 
 仓库里附带一个 AI skill：[`skills/macap`](skills/macap/SKILL.md)。AI 会安装最新版本、校验下载文件，再根据 Macap 的日志调整档位和分辨率。它不会使用管理员权限。macOS 的权限弹窗和 PS5 的设置仍然由你自己操作。
