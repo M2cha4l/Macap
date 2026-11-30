@@ -72,6 +72,7 @@ struct Options {
     var upscale = UpscaleMode.off
     var upscaleExplicit = false
     var openMenu = false     // --open-menu: open the card-row menu right after launch (screenshots, timing)
+    var trace = ""           // --trace <file.csv>: one row per picture with the scheduler's inputs and plan (docs/scheduler.md)
 }
 
 enum UpscaleMode: String { case off, metalfx }
@@ -79,7 +80,7 @@ enum UpscaleMode: String { case off, metalfx }
 enum Prefs {
     static let enabled: Bool = {
         let args = CommandLine.arguments
-        if args.contains("--selftest") || args.contains("--list") || args.contains("--file") || args.contains("--replay") || args.contains("--check-update") || args.contains("--benchmark") || args.contains("--probe-delivery") { return false }
+        if args.contains("--selftest") || args.contains("--list") || args.contains("--file") || args.contains("--replay") || args.contains("--check-update") || args.contains("--benchmark") || args.contains("--probe-delivery") || args.contains("--simulate") { return false }
         if ProcessInfo.processInfo.environment["CI_HEADLESS"] == "1" { return false }
         return true
     }()
@@ -171,6 +172,7 @@ func parseOptions() -> Options {
         case "--samples": o.sampleDir = it.next() ?? o.sampleDir
         case "--audio": o.audio = it.next() ?? ""; o.audioExplicit = true
         case "--log": o.log = it.next() ?? o.log
+        case "--trace": o.trace = it.next() ?? ""
         case "--seconds": o.seconds = Double(it.next() ?? "") ?? 0
         case "--probe-delivery": o.probeRestarts = Int(it.next() ?? "") ?? 8
         case "--max-width": o.maxWidth = Int(it.next() ?? "") ?? 0; o.maxWidthExplicit = true
@@ -313,7 +315,7 @@ func fourCC(_ v: OSType) -> String {
     return String(bytes: b, encoding: .ascii) ?? "\(v)"
 }
 
-if !opts.list && !opts.selftest && !CommandLine.arguments.contains("--replay") && !CommandLine.arguments.contains("--check-update") && !CommandLine.arguments.contains("--benchmark") { Log.shared.open(opts.log) }   // replay must not rotate the running app's log
+if !opts.list && !opts.selftest && !CommandLine.arguments.contains("--replay") && !CommandLine.arguments.contains("--check-update") && !CommandLine.arguments.contains("--benchmark") && !CommandLine.arguments.contains("--simulate") { Log.shared.open(opts.log) }   // replay must not rotate the running app's log
 
 if opts.list {
     for d in videoDevices() {
@@ -2030,10 +2032,11 @@ final class RawUVCCapture {
         for (p50s, want) in cases where picked(p50s) != "\(want.0?.title ?? "-")/\(want.1?.title ?? "-")" {
             fputs("SELFTEST FAIL: system benchmark pick for \(p50s) gave \(picked(p50s))\n", stderr); return false
         }
+        if let failed = SchedulerSelfTest.run() { fputs("SELFTEST FAIL: scheduler, \(failed)\n", stderr); return false }
 
         // Hosted CI runs in a VM without a dependable GPU: stop before the engine checks.
         if ProcessInfo.processInfo.environment["MACAP_SELFTEST_NO_GPU"] == "1" {
-            print(String(format: "Macap selftest: PASS without GPU (ownership, Mach ring, non-propagating lease, logic, fast-fail=%.1f ms, delivery=%.2f ms)", fastMs, measuredDelivMs))
+            print(String(format: "Macap selftest: PASS without GPU (ownership, Mach ring, non-propagating lease, logic, scheduler, fast-fail=%.1f ms, delivery=%.2f ms)", fastMs, measuredDelivMs))
             return true
         }
 
@@ -2045,7 +2048,7 @@ final class RawUVCCapture {
             engineP50.append(percentile(took, 0.5))
         }
 
-        print(String(format: "Macap selftest: PASS (ownership, Mach ring, non-propagating lease, logic, engine Fast %.1f ms Balanced %.1f ms, fast-fail=%.1f ms, delivery=%.2f ms)", engineP50[0], engineP50[1], fastMs, measuredDelivMs))
+        print(String(format: "Macap selftest: PASS (ownership, Mach ring, non-propagating lease, logic, scheduler, engine Fast %.1f ms Balanced %.1f ms, fast-fail=%.1f ms, delivery=%.2f ms)", engineP50[0], engineP50[1], fastMs, measuredDelivMs))
         return true
     }
 }
@@ -2367,6 +2370,8 @@ if opts.selftest {
     exit(RawUVCCapture.runSelfTest() ? 0 : 1)
 }
 
+if CommandLine.arguments.contains("--simulate") { exit(runSimulate(CommandLine.arguments)) }
+
 // MARK: - Offline replay of saved samples
 
 /// `--replay <sample dir>... [--out <dir> [--mid-only]] [--grid c r w h ox oy | --tiles 1|4]`: runs the system engine over
@@ -2582,7 +2587,6 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     }()
     private var sourceW = 0, sourceH = 0
     private var fastSourceNoted = false
-    private var warmup = 0
     var onStatus: ((String) -> Void)?          // short on-screen status line, called on the main queue
     var onStats: ((String) -> Void)?           // once a second while frames flow: "60.0 fps · 68 ms · 0 drops", main queue
     var onStreamStateChange: ((Bool) -> Void)? // true when video stream is active, false when idle/disconnected
@@ -2626,7 +2630,8 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     // display refresh grid, updated from the screen's display link
     private let vsLock = NSLock()
     private var vsTarget = 0.0, vsPeriod = 0.0
-    private var prevMidSlot = 0.0
+    private var scheduler = Scheduler(config: SchedulerConfig(opts))
+    private let trace = opts.trace.isEmpty ? nil : TraceWriter.open(opts.trace, config: SchedulerConfig(opts))
     private var holdMs: [Double] = []         // capture timestamp -> refresh on which the original appears
 
     func updateVsync(target: Double, period: Double) {
@@ -2637,13 +2642,6 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     private var frames = 0, mids = 0, lateMids = 0, lateOrig = 0, failed = 0
     private var deliveryMs: [Double] = [], readyMs: [Double] = [], interpMs: [Double] = []
     private var lastReport = hostNow()
-    private var readyHistory: [Double] = []   // rolling (ready - capture PTS), ms
-    private var liveOffsetMs = 0.0
-    private var audioHoldHistory: [Double] = []   // last ~20 s of picture holds
-    private var effOffsetMs = 0.0             // hold actually used for the current frame, from capture PTS
-    private var offsetBootstrapped = false
-    private var gapHistory: [Double] = []     // recent source frame intervals, ms
-    private var nominalHalfMs = 1000.0 / 60.0 // half a source interval, smoothed
     private var lastEnqueued = CMTime.invalid // presentation times must only move forward
     private var procMs: [Double] = []         // frame arrival -> handed to the display layer
     private var droppedMids = 0
@@ -3259,8 +3257,8 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
 
     private func resetTiming() {
         prevScaled = nil; prevTiles = nil; prevPTS = .invalid
-        readyHistory.removeAll(); gapHistory.removeAll(); offsetBootstrapped = false; audioHoldHistory.removeAll()
-        liveOffsetMs = 0; prevMidSlot = 0; fastSourceNoted = false; warmup = 0
+        scheduler.reset(); trace?.add(TraceRow(kind: .reset))
+        fastSourceNoted = false
     }
 
     /// Switch mode while running (number keys or menu). Applied at the next frame, on the processing thread.
@@ -3632,17 +3630,19 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         let srcGap = prevPTS.isValid ? ms(CMTimeSubtract(pts, prevPTS)) : -1
         vsLock.lock(); let screenPeriod = vsPeriod; vsLock.unlock()
         let fastSource = mode != .pass && screenPeriod > 0.015
-            && (currentActiveSourceFps() >= 50 ? (opts.autoPass && contentIs60) : (gapHistory.count >= 20 && nominalHalfMs < 11))
+            && (currentActiveSourceFps() >= 50 ? (opts.autoPass && contentIs60) : scheduler.looksLike60)
         if fastSource && !fastSourceNoted {
             fastSourceNoted = true
             Log.shared.line("source is already ~60 fps on a 60 Hz screen: passing through")
             DispatchQueue.main.async { self.onStatus?(tr("画面已是 60 帧，自动直通", "The game runs at 60 fps. Passthrough on")) }
         }
         if passing || fastSource {
-            if srcGap > 5 && srcGap < 60 {
-                gapHistory.append(srcGap)
-                if gapHistory.count > 60 { gapHistory.removeFirst(gapHistory.count - 60) }
-                nominalHalfMs = min(20, max(7, percentile(gapHistory, 0.5) / 2))
+            scheduler.observeGap(srcGap)
+            if let trace {
+                var row = TraceRow(kind: .pass)
+                row.frame = FrameIn(pts: CMTimeGetSeconds(pts), sched: CMTimeGetSeconds(hostNow()), gapMs: srcGap, big: false)
+                row.arrival = CMTimeGetSeconds(arrival); row.mode = "\(mode)"
+                trace.add(row)
             }
             prevPTS = pts
             audio?.setDelay(0)                          // picture is not held, so neither is the sound
@@ -3662,79 +3662,17 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             return
         }
 
-        // Source cadence: only bridge frames that are really consecutive.
+        // When the original and the generated picture go on screen: see Scheduler.
         let gapMs = prevPTS.isValid ? ms(CMTimeSubtract(pts, prevPTS)) : -1
-        let consecutive = gapMs > 5 && gapMs < 60
-        if consecutive {
-            gapHistory.append(gapMs)
-            if gapHistory.count > 60 { gapHistory.removeFirst(gapHistory.count - 60) }
-            nominalHalfMs = min(20, max(7, percentile(gapHistory, 0.5) / 2))   // smoothed, so jitter cannot reorder frames
-        }
-        let half = CMTime(seconds: nominalHalfMs / 1000.0, preferredTimescale: 1_000_000_000)
-
-        // How long to hold frames: follow the slowest recent frames; rise at once, come down slowly.
-        let schedNow = hostNow()
-        let follow = opts.followArrival && opts.offsetMs <= 0
-        if opts.offsetMs > 0 { liveOffsetMs = opts.offsetMs }
-        else if readyHistory.count >= 20 {
-            // Big (4K / BGRA) frames reaching the display layer only ~2 ms before their time often miss that refresh
-            // (measured on the glass: bursts of shared refreshes whenever the hold sat on its lower step). 6 ms was clean.
-            let big = sourceW > 2600 && !(mode.isTiled && !opts.origNative)
-            let want = percentile(readyHistory, 0.98) + (opts.marginMs >= 0 ? opts.marginMs : (big ? 8.0 : 2.0))
-            if !offsetBootstrapped { liveOffsetMs = want; offsetBootstrapped = true }
-            else if want > liveOffsetMs { liveOffsetMs = want }
-            else if liveOffsetMs - want > 2 { liveOffsetMs -= max(0.05, (liveOffsetMs - want) * 0.01) }   // far above: come down in seconds, not minutes
-        } else if liveOffsetMs == 0 { liveOffsetMs = follow ? 40 : 60 }
-        // Follow mode: the capture card's delivery delay drifts in a slow sawtooth (its 60.000 fps clock against the
-        // console's 59.94). Each frame's own delay is already known here, so only the processing time is estimated.
-        effOffsetMs = follow ? min(100, max(0, ms(CMTimeSubtract(schedNow, pts)))) + liveOffsetMs : liveOffsetMs   // clamp: the first frames can carry wild timestamps
-        let offset = CMTime(seconds: effOffsetMs / 1000.0, preferredTimescale: 1_000_000_000)
-        var midTime = CMTimeAdd(pts, offset)          // generated frame
-        var origTime = CMTimeAdd(midTime, half)        // this original, half a source interval later
-        var hold = effOffsetMs + nominalHalfMs
-        vsLock.lock(); let vt = vsTarget, vp = vsPeriod; vsLock.unlock()
-        if opts.vsync && vp > 0.004 {
-            // Put each frame on a definite screen refresh. Timestamp jitter of a millisecond or two can
-            // then no longer flip a frame between two neighbouring refreshes.
-            let p = CMTimeGetSeconds(pts)
-            // Measured on the glass (ScreenCaptureKit frame status): 4K or BGRA frames handed over 3 ms before a refresh
-            // often miss it and two frames then share one refresh (looks like flicker, or like no interpolation at all).
-            // A sweep (1...15 ms, three 4K modes) found only 5 ms clean: 0 shared refreshes in 51 s per mode, while 3 ms
-            // and 7-15 ms all showed bursts. Small NV12 frames are fine with 3 ms.
-            let bigFrames = sourceW > 2600 && !(mode.isTiled && !opts.origNative)
-            let lead = (opts.leadMs >= 0 ? opts.leadMs : (bigFrames ? 5.0 : 3.0)) / 1000.0
-            let desired = p + effOffsetMs / 1000.0 + lead                      // earliest refresh this frame can make
-            var slot = vt + ((desired - vt) / vp).rounded(.up) * vp
-            if consecutive && prevMidSlot > 0 {
-                let steps = max(1, (gapMs / 1000.0 / vp).rounded())
-                var expected = prevMidSlot + steps * vp
-                expected = vt + ((expected - vt) / vp).rounded() * vp          // back onto the current grid
-                // Keep the established phase while it is still reachable and not needlessly late.
-                // The hold steps by one refresh as the card's delivery delay drifts. Right at a step the per-frame jitter
-                // used to flip it back and forth for seconds; every flip puts two frames on one refresh or leaves one
-                // empty (seen on the glass as bursts of flicker). Hence a dead band: go up only when really unreachable
-                // (no tolerance: letting the headroom shrink by 3 ms brought the bursts back at the top of every delivery cycle), come down only with a clear 5 ms beyond one refresh to spare.
-                // 2026-11-19: with a 12 ms band the hold still came down once per delivery cycle (the card's sawtooth plus the
-                // one-capture-frame jump when the picked half changes add up to more than a refresh of slack): 65 level
-                // changes in 15 minutes of play, seen as flicker in bursts. Steady now tolerates a whole extra refresh of
-                // slack, so the established rhythm on the glass is kept through the cycle (--hold-band <ms> to override).
-                // 2026-11-19 later the same day: the wider band (--hold-band 23) did stop the level changes but the flicker of the
-                // fast tier stayed, and the careful tier sat at 101 ms instead of ~80. Default is back to 12 ms.
-                let band = opts.holdBandMs >= 0 ? opts.holdBandMs / 1000.0 : (opts.steady ? 0.012 : 0.005)
-                if expected >= desired && expected <= desired + vp + band { slot = expected }
-            }
-            prevMidSlot = slot
-            let halfSlots = max(1, (nominalHalfMs / 1000.0 / vp).rounded())
-            midTime = CMTime(seconds: slot - lead, preferredTimescale: 1_000_000_000)
-            origTime = CMTime(seconds: slot + halfSlots * vp - lead, preferredTimescale: 1_000_000_000)
-            hold = (slot + halfSlots * vp - p) * 1000.0
-        }
-        holdMs.append(hold)
-        // The picture's hold now steps up and down with the card's delivery sawtooth (every ~8 s). Each change of the
-        // sound's delay is an audible skip, so the sound keeps to the upper step: at most one refresh behind the picture.
-        audioHoldHistory.append(hold)
-        if audioHoldHistory.count > 600 { audioHoldHistory.removeFirst(audioHoldHistory.count - 600) }
-        audio?.setDelay(percentile(audioHoldHistory, 0.95))
+        let frameIn = FrameIn(pts: CMTimeGetSeconds(pts), sched: CMTimeGetSeconds(hostNow()), gapMs: gapMs,
+                              big: sourceW > 2600 && !(mode.isTiled && !opts.origNative))
+        vsLock.lock(); let grid = Vsync(target: vsTarget, period: vsPeriod); vsLock.unlock()
+        let plan = scheduler.plan(frameIn, vsync: grid)
+        let consecutive = plan.consecutive
+        let midTime = CMTime(seconds: plan.mid, preferredTimescale: 1_000_000_000)
+        let origTime = CMTime(seconds: plan.orig, preferredTimescale: 1_000_000_000)
+        holdMs.append(plan.holdMs)
+        audio?.setDelay(plan.audioDelayMs)
 
         var mid: CVPixelBuffer?
         var shown: CVPixelBuffer = pb                  // what represents this original on screen
@@ -3774,19 +3712,17 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
                 }
             }
         }
+        var readyAt: Double?
         if let mid {
             let ready = hostNow()
+            readyAt = CMTimeGetSeconds(ready)
             interpMs.append(ms(CMTimeSubtract(ready, t0)))
             readyMs.append(ms(CMTimeSubtract(ready, pts)))
-            warmup += 1
-            if warmup > 10 {                               // the first frames after a start or mode switch are slow
-                readyHistory.append(follow ? ms(CMTimeSubtract(ready, schedNow)) : readyMs.last!)
-                if readyHistory.count > 180 { readyHistory.removeFirst(readyHistory.count - 180) }
-            }
+            scheduler.observeReady(readyAt!, for: frameIn)
             let lateBy = ms(CMTimeSubtract(ready, midTime))
             if lateBy > 0 { lateMids += 1 }
             // One line per picture that was late or slow, with where its time went.
-            if warmup > 10, lateBy > 0 || interpMs.last! > 33 {
+            if scheduler.warmedUp, lateBy > 0 || interpMs.last! > 33 {
                 Log.shared.line(String(format: "event %@: %@ | late by %.1f ms | delivery %.1f | interp %.1f | frame gap %.1f ms",
                                        Log.clock(), lateBy > 8 ? "dropped" : (lateBy > 0 ? "late" : "slow"), lateBy, ms(CMTimeSubtract(arrival, pts)), interpMs.last!, gapMs))
             }
@@ -3798,6 +3734,12 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         if hostNow() > origTime { lateOrig += 1 }
         enqueue(shown, at: origTime)
         procMs.append(ms(CMTimeSubtract(hostNow(), arrival)))
+        if let trace {
+            var row = TraceRow(kind: .frame)
+            row.frame = frameIn; row.arrival = CMTimeGetSeconds(arrival); row.ready = readyAt
+            row.vsync = grid; row.mode = "\(mode)"; row.plan = plan
+            trace.add(row)
+        }
 
         // Quality statistics, after the frames are on their way.
         if let tiled, let work {
@@ -3832,7 +3774,7 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             Log.shared.line(String(format: "src %@ in %.1f fps | out %.1f fps | mid %d late %d dropped %d fail %d | orig late %d | delivery p50 %.1f p95 %.1f ms | ready p95 %.1f ms | interp p95 %.1f ms | offset %.1f ms | hold to refresh p50 %.1f p95 %.1f ms (%@) | beyond delivery %.1f ms",
                                    sourceSize, Double(frames) / span, Double(frames + mids) / span, mids, lateMids, droppedMids, failed, lateOrig,
                                    percentile(deliveryMs, 0.5), percentile(deliveryMs, 0.95), percentile(readyMs, 0.95), percentile(interpMs, 0.95),
-                                   effOffsetMs, hold, percentile(holdMs, 0.95), opts.vsync && vsPeriod > 0.004 ? "on refresh grid" : "not aligned",
+                                   scheduler.effOffsetMs, hold, percentile(holdMs, 0.95), opts.vsync && vsPeriod > 0.004 ? "on refresh grid" : "not aligned",
                                    hold - percentile(deliveryMs, 0.5)))
         }
         pendingLock.lock(); let skips = busySkips; pendingLock.unlock()
