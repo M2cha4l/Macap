@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # macOS 26 SDK: the system interpolation API (VTLowLatencyFrameInterpolation) needs it to compile.
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          swift --version
+          xcrun --show-sdk-version
+
+      - name: Privacy scan of the source
+        run: |
+          python3 tools/privacy_scan.py --selftest
+          git ls-files -z | xargs -0 python3 tools/privacy_scan.py
+
+      - name: Translations complete
+        run: python3 tools/i18n_check.py
+
+      - name: Build
+        run: ./build.sh
+
+      - name: Self-test (no GPU in the hosted VM)
+        env:
+          MACAP_SELFTEST_NO_GPU: "1"
+          CI_HEADLESS: "1"
+        run: ./Macap.app/Contents/MacOS/Macap --selftest

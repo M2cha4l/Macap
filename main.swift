@@ -2349,7 +2349,37 @@ final class RawUVCCapture {
             fputs("SELFTEST FAIL: dead-process handshake took \(fastMs) ms or succeeded\n", stderr); return false
         }
 
-        // 4. Verify fused NV12->BGRA BT.709 conversion accuracy + medium ("4.5") RIFE tier + fused GPU subtitle protection
+        // 4. Pure logic: version comparison for the update check, and the benchmark's mode pick.
+        for (a, b, newer) in [("1.0.10", "1.0.9", true), ("1.0.5", "1.0.5", false), ("1.1", "1.0.9", true), ("1.0.4", "1.0.5", false), ("2.0", "1.9.9", true)]
+            where UpdateCheck.isNewer(a, than: b) != newer {
+            fputs("SELFTEST FAIL: isNewer(\(a), than: \(b)) should be \(newer)\n", stderr); return false
+        }
+        if #available(macOS 26.0, *) {
+            typealias B = SystemBenchmark
+            func picked(_ p50s: [Double]) -> String {
+                let e = zip(B.plan, p50s).map { B.Entry(mode: $0.0.mode, maxWidth: $0.0.maxWidth, p50: $0.1, p95: $0.1, verdict: B.verdict(p50: $0.1, p95: $0.1)) }
+                let (b, a) = B.pick(e)
+                return "\(b?.mode.title ?? "-")/\(a?.mode.title ?? "-")"
+            }
+            let cases: [([Double], (Mode?, Mode?))] = [
+                ([9, 26, 36, 40], (.tiled, nil)),            // M1 Pro
+                ([9, 26, 32, 40], (.tiled, .tiledMid)),      // Sharp only just misses
+                ([9, 20, 24, 27], (.tiledHigh, nil)),        // fast chip: everything fits
+                ([9, 32, 40, 50], (.single, .tiled)),        // Balanced only just misses
+                ([40, 50, 60, 70], (nil, nil)),              // nothing fits
+            ]
+            for (p50s, want) in cases where picked(p50s) != "\(want.0?.title ?? "-")/\(want.1?.title ?? "-")" {
+                fputs("SELFTEST FAIL: system benchmark pick for \(p50s) gave \(picked(p50s))\n", stderr); return false
+            }
+        }
+
+        // Hosted CI runs in a VM without a dependable GPU: stop before the Metal checks.
+        if ProcessInfo.processInfo.environment["MACAP_SELFTEST_NO_GPU"] == "1" {
+            print(String(format: "Macap selftest: PASS without GPU (ownership, Mach ring, non-propagating lease, logic, fast-fail=%.1f ms, delivery=%.2f ms)", fastMs, measuredDelivMs))
+            return true
+        }
+
+        // 5. Verify fused NV12->BGRA BT.709 conversion accuracy + medium ("4.5") RIFE tier + fused GPU subtitle protection
         let rw = 384, rh = 216
         guard let rifeMed = RifeEngine(width: rw, height: rh, tier: .medium) else {
             fputs("SELFTEST FAIL: RifeEngine(tier: .medium) init failed\n", stderr); return false
@@ -2436,25 +2466,6 @@ final class RawUVCCapture {
                                      tier.rawValue, percentile(samples, 0.5), percentile(samples, 0.95), samples.min() ?? -1))
                     }
                 }
-            }
-        }
-
-        if #available(macOS 26.0, *) {
-            typealias B = SystemBenchmark
-            func picked(_ p50s: [Double]) -> String {
-                let e = zip(B.plan, p50s).map { B.Entry(mode: $0.0.mode, maxWidth: $0.0.maxWidth, p50: $0.1, p95: $0.1, verdict: B.verdict(p50: $0.1, p95: $0.1)) }
-                let (b, a) = B.pick(e)
-                return "\(b?.mode.title ?? "-")/\(a?.mode.title ?? "-")"
-            }
-            let cases: [([Double], (Mode?, Mode?))] = [
-                ([9, 26, 36, 40], (.tiled, nil)),            // M1 Pro
-                ([9, 26, 32, 40], (.tiled, .tiledMid)),      // Sharp only just misses
-                ([9, 20, 24, 27], (.tiledHigh, nil)),        // fast chip: everything fits
-                ([9, 32, 40, 50], (.single, .tiled)),        // Balanced only just misses
-                ([40, 50, 60, 70], (nil, nil)),              // nothing fits
-            ]
-            for (p50s, want) in cases where picked(p50s) != "\(want.0?.title ?? "-")/\(want.1?.title ?? "-")" {
-                fputs("SELFTEST FAIL: system benchmark pick for \(p50s) gave \(picked(p50s))\n", stderr); return false
             }
         }
 
