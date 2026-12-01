@@ -177,16 +177,50 @@ baseline() {
     say "baseline of $(wc -l < "$BASE/hashes.tsv" | tr -d ' ') pictures in $BASE ($(du -sh "$BASE" | cut -f1), ${SECONDS%.*} s)"
 }
 
+# The system engine can give a different picture once when another app uses it at the same time (2026-11-30: 1 of
+# 180 pictures differed during a release while Macap played; the next run matched the baseline). Each clip with a
+# changed picture is replayed once more: a picture that then matches the baseline is a flake, not a change. Its
+# first-run copy goes to $GOLDEN/flakes/ for a look. Rewrites $WORK/changes.tsv without the flakes.
+confirm_changes() {
+    local mode pic st name h f base kept=() dir=$GOLDEN/flakes/$(date '+%Y%m%d-%H%M%S')
+    FLAKES=0
+    local -A again
+    for mode in $MODES; do
+        local clips=(${(u)${(f)"$(awk -F'\t' -v m=$mode '$1 == m && $3 == "changed" { print $2 }' "$WORK/changes.tsv" | sed 's/_[0-9]*_mid\.png$//')"}})
+        (( ${#clips} )) || continue
+        local dirs=(); for name in $clips; do dirs+=("$WORK/in/$name"); done
+        say "replaying ${#clips} clip(s) in $mode once more to tell a flake from a change"
+        replay $mode "$WORK/again/$mode" --mid-only $dirs
+        while read -r h f; do again[$mode/$f]=$h; done < <(cd "$WORK/again/$mode" && shasum -a 256 *_mid.png)
+    done
+    while IFS=$'\t' read -r mode pic st; do
+        base=$(awk -F'\t' -v m=$mode -v p=$pic '$1 == m && $2 == p { print $3 }' "$BASE/hashes.tsv")
+        if [[ $st == changed && -n "$base" && ${again[$mode/$pic]:-} == "$base" ]]; then
+            mkdir -p "$dir/$mode"; cp "$WORK/mids/$mode/$pic" "$dir/$mode/"
+            say "flake: $mode $pic differed once and matched the baseline on the second run (first-run copy: $dir/$mode/$pic)"
+            (( FLAKES += 1 ))
+        else
+            kept+=("$mode"$'\t'"$pic"$'\t'"$st")
+        fi
+    done < "$WORK/changes.tsv"
+    if (( ${#kept} )); then print -l -- $kept > "$WORK/changes.tsv"; else : > "$WORK/changes.tsv"; fi
+}
+
 check() {
     [[ -f "$BASE/hashes.tsv" ]] || fail "no baseline in $BASE; run tools/golden.sh baseline"
     replay_all
+    if [[ -n "${GOLDEN_FAKE_FLAKE:-}" ]]; then   # self-test of the flake path: one first-run hash pretends to differ
+        awk -F'\t' -v m="${GOLDEN_FAKE_FLAKE%%/*}" -v p="${GOLDEN_FAKE_FLAKE#*/}" 'BEGIN { OFS = FS } $1 == m && $2 == p { $3 = "fake" } { print }' "$WORK/hashes.tsv" > "$WORK/h.tmp" && mv "$WORK/h.tmp" "$WORK/hashes.tsv"
+    fi
     awk -F'\t' 'NR == FNR { old[$1 FS $2] = $3; next }
         { k = $1 FS $2; if (!(k in old)) print k FS "added"; else if (old[k] != $3) print k FS "changed"; delete old[k] }
         END { for (k in old) print k FS "removed" }' "$BASE/hashes.tsv" "$WORK/hashes.tsv" | sort > "$WORK/changes.tsv"
     local total; total=$(wc -l < "$WORK/hashes.tsv" | tr -d ' ')
+    if grep -q $'\tchanged$' "$WORK/changes.tsv"; then confirm_changes; fi
     if [[ ! -s "$WORK/changes.tsv" ]]; then
         rm -rf "$WORK" "$PENDING"
-        say "PASS: all $total pictures identical to the baseline (${SECONDS%.*} s)"
+        if (( ${FLAKES:-0} )); then say "PASS: all $total pictures match the baseline, $FLAKES of them only on a second run (${SECONDS%.*} s)"
+        else say "PASS: all $total pictures identical to the baseline (${SECONDS%.*} s)"; fi
         return 0
     fi
     say "$(wc -l < "$WORK/changes.tsv" | tr -d ' ') pictures differ ($total made now, $(wc -l < "$BASE/hashes.tsv" | tr -d ' ') in the baseline); computing ground truth for the changed clips"
