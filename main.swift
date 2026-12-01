@@ -3242,6 +3242,7 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             self.lastRaw = nil
             self.lastSeenPTS = .invalid
             self.lastKeptPTS = .invalid
+            self.arrivalGaps.removeAll(); self.cardDeliversHalf = false
             self.recentDiffs.removeAll()
             self.capIndex = 0
             self.pickParity = 0
@@ -3476,6 +3477,7 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     private var lastRaw: CVPixelBuffer?
     private var recentDiffs: [Double] = []      // frame-to-frame differences of the last two seconds
     private var lastSeenPTS = CMTime.invalid, lastKeptPTS = CMTime.invalid, lastKeptWasRepeat = false
+    private var arrivalGaps: [Double] = [], cardDeliversHalf = false
     private(set) var contentIs60 = false
 
     /// Sparse luma comparison: true when this frame is the same picture as the previous one.
@@ -3522,6 +3524,16 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             let seenGap = lastSeenPTS.isValid ? ms(CMTimeSubtract(pts, lastSeenPTS)) : -1
             lastSeenPTS = pts
             if seenGap > 60 || (seenGap < 0 && seenGap != -1) { Log.shared.line(String(format: "capture gap: %.0f ms between delivered frames", seenGap)) }
+            // After a reopen the Elgato 4K X sometimes delivers only every other frame although 60 fps was set (probe,
+            // 2026-11-30: 5 of 8 reopens). Picking one of two copies then keeps every fourth frame: 15 fps. Take every
+            // frame while the cadence says 30.
+            if seenGap > 5 && seenGap < 60 { arrivalGaps.append(seenGap); if arrivalGaps.count > 30 { arrivalGaps.removeFirst() } }
+            let half = arrivalGaps.count >= 20 && percentile(arrivalGaps, 0.5) > 25
+            if half != cardDeliversHalf {
+                cardDeliversHalf = half
+                Log.shared.line(half ? "capture: the card delivers about 30 fps although 60 was set; taking every frame" : "capture: the card delivers 60 fps again")
+            }
+            if cardDeliversHalf { return true }
             let d = differenceFromPrevious(pb)
             let neighbour = seenGap > 5 && seenGap < 22          // previous frame really was the one before
             // A 30 fps game on a 60 Hz signal sends each picture twice; Passthrough shows both, so count the new ones.
