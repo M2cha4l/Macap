@@ -17,7 +17,7 @@ https://github.com/user-attachments/assets/f1690237-433f-407e-ae71-cc448c58586e
 
 ![Macap settings](docs/settings-en.jpg)
 
-**Updates:** Macap checks GitHub for a new release when it starts (at most once an hour) and once a day while it runs. Each check sends one request to `api.github.com` and no data about you or your Mac. If a new version is out, Macap shows a message and adds Help › Download New Version. To check now, choose Help › Check for Updates…. To stop the daily check, turn off Help › Check for Updates Automatically.
+**Updates:** Macap checks GitHub for a new release when it starts (at most once an hour) and once a day while it runs. Each check sends one request to `api.github.com` and no data about you or your Mac. When a new version is out, Macap asks whether to update: Update downloads it, checks its signature, replaces Macap.app and opens the new version; settings and permissions stay. While you play in fullscreen, the question waits until the picture stops. Skip This Version hides that version; Help › Check for Updates… still offers it. To stop the checks, turn off Help › Check for Updates Automatically.
 
 ### Let an AI agent install and tune it
 

@@ -8,6 +8,7 @@ import Accelerate
 //                 [--no-interp] [--audio <name substring>] [--log <path>] [--seconds <n>]
 import AppKit
 import AVFoundation
+import CryptoKit
 import CoreMedia
 import CoreVideo
 import VideoToolbox
@@ -2012,6 +2013,19 @@ final class RawUVCCapture {
             where UpdateCheck.isNewer(a, than: b) != newer {
             fputs("SELFTEST FAIL: isNewer(\(a), than: \(b)) should be \(newer)\n", stderr); return false
         }
+        // One-click update: release parsing, and the signature check with the shipped public key.
+        let json = #"{"tag_name":"v1.2.0","html_url":"https://x/r","body":"**New** thing\n\n---\n\n新东西\n\nSHA-256: `ab`","assets":[{"name":"Macap-v1.2.0-macOS-arm64.dmg","browser_download_url":"https://x/a.dmg"},{"name":"Macap-v1.2.0-macOS-arm64.dmg.sig","browser_download_url":"https://x/a.dmg.sig"}]}"#
+        guard let rel = UpdateCheck.parse(Data(json.utf8)), rel.version == "1.2.0", rel.dmg?.lastPathComponent == "a.dmg",
+              rel.signature?.lastPathComponent == "a.dmg.sig", rel.summary().hasPrefix(Lang.current == .zh ? "新东西" : "New thing") else {
+            fputs("SELFTEST FAIL: update release parsing\n", stderr); return false
+        }
+        let noSig = #"{"tag_name":"v1.1.0","assets":[{"name":"Macap.dmg","browser_download_url":"https://x/a.dmg"}]}"#
+        if UpdateCheck.parse(Data(noSig.utf8))?.signature != nil { fputs("SELFTEST FAIL: update signature found where there is none\n", stderr); return false }
+        let signed = Data("macap update selftest".utf8)
+        let sig = "wI0oD5NPMRlhVlQb4IrHk6fbVic8FsE2GsCDfqMDaE8TiR2bQGZahNs1GQwn3zEZca3E32mGqGpWQgDdMUQGAw=="
+        if !Updater.verify(signed, signature: sig) || Updater.verify(signed + Data([0]), signature: sig) {
+            fputs("SELFTEST FAIL: update signature check\n", stderr); return false
+        }
         for (now, last, due) in [(1000.0 + 3599, 1000.0, false), (1000.0 + 3600, 1000.0, true), (5000.0, 0.0, true)]
             where UpdateCheck.due(now: now, lastCheck: last) != due {
             fputs("SELFTEST FAIL: update check due(\(now), \(last)) should be \(due)\n", stderr); return false
@@ -2440,19 +2454,52 @@ if runReplay() { exit(0) }
 
 // MARK: - Update check
 
-/// Asks GitHub for the latest release at most once a day and says when it is newer than this copy. It sends one plain
-/// GET with no user data, downloads nothing and installs nothing; the player follows the link.
+/// A release on GitHub: its version, page, notes and the files of the one-click update.
+struct Release {
+    let version: String
+    let page: URL
+    let notes: String      // Markdown: English, a "---" line, Chinese
+    let dmg: URL?
+    let signature: URL?    // "<dmg>.sig": base64 Ed25519 signature of the .dmg (from 1.1.1)
+
+    /// The notes in the interface language as plain text, at most `limit` characters.
+    func summary(limit: Int = 700) -> String {
+        let parts = notes.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n---\n")
+        var text = Lang.current == .zh && parts.count > 1 ? parts[1] : parts[0]
+        text = text.components(separatedBy: "\n").filter { !$0.hasPrefix("SHA-256") && !$0.hasPrefix("**Upgrade") && !$0.hasPrefix("**升级") }.joined(separator: "\n")
+        for s in ["**", "`", "### "] { text = text.replacingOccurrences(of: s, with: "") }
+        text = text.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.count > limit ? String(text.prefix(limit)) + "…" : text
+    }
+}
+
+/// Asks GitHub for the latest release at each launch (reusing an answer under an hour old) and once a day while Macap
+/// runs. It sends one plain GET with no user data. A newer release is offered in a dialog (`AppDelegate.offerUpdate`).
 enum UpdateCheck {
     static let releasesPage = URL(string: "https://github.com/M2cha4l/Macap/releases/latest")!
-    private static let api = URL(string: "https://api.github.com/repos/M2cha4l/Macap/releases/latest")!
+    /// `--update-feed <url>` (tests only): read the release from this URL, for example a file:// JSON in GitHub's format,
+    /// check even without saved settings, and save nothing.
+    static let feed: URL? = {
+        let a = CommandLine.arguments
+        guard let i = a.firstIndex(of: "--update-feed"), i + 1 < a.count else { return nil }
+        return a[i + 1].hasPrefix("/") ? URL(fileURLWithPath: a[i + 1]) : URL(string: a[i + 1])
+    }()
+    private static var api: URL { feed ?? URL(string: "https://api.github.com/repos/M2cha4l/Macap/releases/latest")! }
     private static var ud: UserDefaults { .standard }
+    private static var saves: Bool { Prefs.enabled && feed == nil }
     static var enabled: Bool {
         get { ud.object(forKey: "pref.updateCheck") as? Bool ?? true }
         set { ud.set(newValue, forKey: "pref.updateCheck") }
     }
+    /// A version the player chose to skip: automatic checks do not offer it again; "Check for Updates…" still does.
+    static var skipped: String? {
+        get { saves ? ud.string(forKey: "pref.updateSkip") : nil }
+        set { if saves { ud.set(newValue, forKey: "pref.updateSkip") } }
+    }
     static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
     /// The newer release found by the last check, if any.
-    private(set) static var newer: (version: String, url: URL)?
+    private(set) static var newer: Release?
 
     static func isNewer(_ a: String, than b: String) -> Bool {
         let x = a.split(separator: ".").map { Int($0) ?? 0 }, y = b.split(separator: ".").map { Int($0) ?? 0 }
@@ -2463,71 +2510,175 @@ enum UpdateCheck {
         return false
     }
 
-    /// Fetches the latest release; calls back on the main queue with (version, page) or nil on any failure.
-    static func fetch(_ done: @escaping ((version: String, url: URL)?) -> Void) {
+    static let reuseSeconds = 3_600.0
+    static func due(now: Double, lastCheck: Double) -> Bool { now - lastCheck >= reuseSeconds }
+
+    /// GitHub's release JSON to a `Release`; nil when it lacks a tag.
+    static func parse(_ data: Data) -> Release? {
+        guard let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let tag = j["tag_name"] as? String else { return nil }
+        let assets = (j["assets"] as? [[String: Any]] ?? []).compactMap { a -> (String, URL)? in
+            guard let n = a["name"] as? String, let u = (a["browser_download_url"] as? String).flatMap(URL.init(string:)) else { return nil }
+            return (n, u)
+        }
+        let dmg = assets.first { $0.0.hasSuffix(".dmg") }
+        return Release(version: tag.hasPrefix("v") ? String(tag.dropFirst()) : tag,
+                       page: (j["html_url"] as? String).flatMap(URL.init(string:)) ?? releasesPage,
+                       notes: j["body"] as? String ?? "",
+                       dmg: dmg?.1, signature: dmg.flatMap { d in assets.first { $0.0 == d.0 + ".sig" }?.1 })
+    }
+
+    /// Fetches the latest release; calls back on the main queue with it, or nil on any failure.
+    static func fetch(_ done: @escaping (Release?) -> Void) {
+        if api.isFileURL { let r = (try? Data(contentsOf: api)).flatMap(parse); DispatchQueue.main.async { done(r) }; return }
         var req = URLRequest(url: api, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("Macap", forHTTPHeaderField: "User-Agent")
         URLSession.shared.dataTask(with: req) { data, resp, _ in
-            var found: (version: String, url: URL)?
-            if (resp as? HTTPURLResponse)?.statusCode == 200, let data,
-               let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let tag = j["tag_name"] as? String {
-                let v = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
-                found = (v, (j["html_url"] as? String).flatMap(URL.init(string:)) ?? releasesPage)
-            }
-            DispatchQueue.main.async { done(found) }
+            let r = (resp as? HTTPURLResponse)?.statusCode == 200 ? data.flatMap(parse) : nil
+            DispatchQueue.main.async { done(r) }
         }.resume()
     }
 
-    /// A check reuses the answer of one less than an hour old, so restarts do not ask GitHub again.
-    static let reuseSeconds = 3_600.0
-    static func due(now: Double, lastCheck: Double) -> Bool { now - lastCheck >= reuseSeconds }
-
-    /// Checks at launch and then once a day while Macap runs, so a new release shows at the next launch (or within a
-    /// day) instead of after a 24-hour cache. Each version is announced once per run.
-    static func startAutomatic(_ say: @escaping (String) -> Void) {
-        guard Prefs.enabled else { return }
-        automatic(say)
-        Timer.scheduledTimer(withTimeInterval: 86_400, repeats: true) { _ in automatic(say) }
+    /// Checks at launch and then once a day while Macap runs. Each version is offered once per run, and never when skipped.
+    static func startAutomatic(_ found: @escaping (Release) -> Void) {
+        guard saves || feed != nil else { return }
+        automatic(found)
+        Timer.scheduledTimer(withTimeInterval: 86_400, repeats: true) { _ in automatic(found) }
     }
 
     private static var announced: String?
 
-    private static func automatic(_ say: @escaping (String) -> Void) {
-        guard enabled else { return }
-        let announce = { (v: String, url: URL) in
-            guard isNewer(v, than: current), announced != v else { return }
-            newer = (v, url); announced = v
-            Log.shared.line("update available: \(v) (this copy \(current))")
-            say(tr("新版本 %@ 可以下载", "Version %@ is available", v) + "\u{3000}\u{3000}" + tr("帮助 › 下载新版本", "Help › Download New Version"))
-        }
-        if !due(now: Date().timeIntervalSince1970, lastCheck: ud.double(forKey: "pref.updateCheckedAt")) {
-            if let v = ud.string(forKey: "pref.updateLatest") { announce(v, releasesPage) }
-            return
-        }
+    private static func automatic(_ found: @escaping (Release) -> Void) {
+        guard enabled || feed != nil else { return }
+        // A recent answer with nothing newer saves the request. A newer one is fetched again for its files.
+        if saves, !due(now: Date().timeIntervalSince1970, lastCheck: ud.double(forKey: "pref.updateCheckedAt")),
+           let v = ud.string(forKey: "pref.updateLatest"), !isNewer(v, than: current) { return }
         fetch { r in
             guard let r else { return }
-            ud.set(Date().timeIntervalSince1970, forKey: "pref.updateCheckedAt")
-            ud.set(r.version, forKey: "pref.updateLatest")
-            announce(r.version, r.url)
+            if saves {
+                ud.set(Date().timeIntervalSince1970, forKey: "pref.updateCheckedAt")
+                ud.set(r.version, forKey: "pref.updateLatest")
+            }
+            guard isNewer(r.version, than: current) else { return }
+            newer = r
+            guard announced != r.version, skipped != r.version else { return }
+            announced = r.version
+            Log.shared.line("update available: \(r.version) (this copy \(current))")
+            found(r)
         }
     }
 
     /// From the Help menu: checks now and always answers.
-    static func now(_ say: @escaping (String) -> Void) {
+    static func now(found: @escaping (Release) -> Void, say: @escaping (String) -> Void) {
         fetch { r in
             guard let r else { say(tr("检查更新失败，请检查网络", "Could not check for updates. Check the network.")); return }
-            if Prefs.enabled {
+            if saves {
                 ud.set(Date().timeIntervalSince1970, forKey: "pref.updateCheckedAt")
                 ud.set(r.version, forKey: "pref.updateLatest")
             }
-            if isNewer(r.version, than: current) {
-                newer = r
-                say(tr("新版本 %@ 可以下载", "Version %@ is available", r.version) + "\u{3000}\u{3000}" + tr("帮助 › 下载新版本", "Help › Download New Version"))
-            } else {
-                say(tr("已经是最新版本 %@", "Macap %@ is up to date", current))
+            if isNewer(r.version, than: current) { newer = r; found(r) } else { say(tr("已经是最新版本 %@", "Macap %@ is up to date", current)) }
+        }
+    }
+}
+
+/// One-click update. Downloads the .dmg and its signature, checks the signature with the public key below, copies the
+/// new app next to this one, then a small script swaps the two after Macap quits and opens the new one. The private key
+/// lives only on the release Mac (`tools/sign_update.swift`), so a changed or substituted .dmg is refused.
+enum Updater {
+    static let publicKey = "S3BsbQntZI5BhqpIAdVseCqGgB5J+ILVIgCYTzts4gk="
+
+    enum Failure: Error {
+        case cannotReplace, noSignature, download, signature, mount, wrongApp(String), copy
+        var text: String {
+            switch self {
+            case .cannotReplace: return tr("Macap 不在可以替换的位置（比如还在磁盘映像里）。", "Macap cannot replace itself where it is (for example, still inside the disk image).")
+            case .noSignature: return tr("这个版本没有签名，不能一键安装。", "This version has no signature, so it cannot be installed in one step.")
+            case .download: return tr("下载失败，请检查网络。", "The download failed. Check the network.")
+            case .signature: return tr("下载的文件签名不对，已经丢弃。", "The download does not match its signature and was discarded.")
+            case .mount: return tr("打不开下载的磁盘映像。", "The downloaded disk image could not be opened.")
+            case .wrongApp(let why): return tr("下载的 app 不对：", "The downloaded app is not right: ") + why
+            case .copy: return tr("复制新版本失败。", "Copying the new version failed.")
             }
         }
+    }
+
+    /// This copy, when it can replace itself: not inside a disk image, not translocated, in a folder it may write.
+    static var replaceableBundle: URL? {
+        let b = Bundle.main.bundleURL, p = b.path
+        if p.hasPrefix("/Volumes/") || p.contains("/AppTranslocation/") { return nil }
+        return FileManager.default.isWritableFile(atPath: b.deletingLastPathComponent().path) ? b : nil
+    }
+
+    static func verify(_ data: Data, signature: String) -> Bool {
+        guard let sig = Data(base64Encoded: signature.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let pk = Data(base64Encoded: publicKey), let key = try? Curve25519.Signing.PublicKey(rawRepresentation: pk) else { return false }
+        return key.isValidSignature(sig, for: data)
+    }
+
+    private static func get(_ url: URL) -> Data? {
+        if url.isFileURL { return try? Data(contentsOf: url) }
+        var req = URLRequest(url: url, timeoutInterval: 60); req.setValue("Macap", forHTTPHeaderField: "User-Agent")
+        let sem = DispatchSemaphore(value: 0); var out: Data?
+        URLSession.shared.dataTask(with: req) { d, r, _ in if (r as? HTTPURLResponse)?.statusCode == 200 { out = d }; sem.signal() }.resume()
+        sem.wait(); return out
+    }
+
+    @discardableResult
+    private static func run(_ tool: String, _ args: [String]) -> Int32 {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: tool); p.arguments = args
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return -1 }
+        p.waitUntilExit(); return p.terminationStatus
+    }
+
+    /// Off the main thread: download, check and stage the new app. Calls back on the main queue with the staged app.
+    static func prepare(_ r: Release, done: @escaping (Result<URL, Failure>) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result: Result<URL, Failure> = {
+                guard let here = replaceableBundle else { return .failure(.cannotReplace) }
+                guard let dmgURL = r.dmg, let sigURL = r.signature else { return .failure(.noSignature) }
+                guard let dmg = get(dmgURL), let sig = get(sigURL).flatMap({ String(data: $0, encoding: .utf8) }) else { return .failure(.download) }
+                guard verify(dmg, signature: sig) else { Log.shared.line("update: signature check failed for \(r.version)"); return .failure(.signature) }
+                let work = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("macap-update-\(r.version)")
+                try? FileManager.default.removeItem(at: work)
+                try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+                let file = work.appendingPathComponent("Macap.dmg"), mnt = work.appendingPathComponent("mnt")
+                guard (try? dmg.write(to: file)) != nil,
+                      run("/usr/bin/hdiutil", ["attach", "-nobrowse", "-readonly", "-mountpoint", mnt.path, file.path]) == 0 else { return .failure(.mount) }
+                defer { run("/usr/bin/hdiutil", ["detach", "-quiet", "-force", mnt.path]) }
+                let app = mnt.appendingPathComponent("Macap.app")
+                let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
+                guard info?["CFBundleIdentifier"] as? String == Bundle.main.bundleIdentifier else { return .failure(.wrongApp(tr("标识不同", "a different bundle id"))) }
+                guard info?["CFBundleShortVersionString"] as? String == r.version else { return .failure(.wrongApp(tr("版本号不对", "a different version"))) }
+                guard run("/usr/bin/codesign", ["--verify", "--strict", app.path]) == 0 else { return .failure(.wrongApp(tr("代码签名无效", "an invalid code signature"))) }
+                let staged = here.deletingLastPathComponent().appendingPathComponent(".Macap-\(r.version)-update.app")
+                try? FileManager.default.removeItem(at: staged)
+                guard run("/usr/bin/ditto", [app.path, staged.path]) == 0 else { return .failure(.copy) }
+                Log.shared.line("update: \(r.version) downloaded, signature valid, staged at \(staged.path)")
+                return .success(staged)
+            }()
+            DispatchQueue.main.async { done(result) }
+        }
+    }
+
+    /// Hands the swap to a script that waits for Macap to quit, puts the staged app in place and opens it, then quits.
+    static func swapAndRelaunch(staged: URL) {
+        guard let here = replaceableBundle else { return }
+        let old = here.deletingLastPathComponent().appendingPathComponent(".Macap-\(UpdateCheck.current)-old.app")
+        let script = """
+        pid=$1; new=$2; app=$3; old=$4
+        for i in $(seq 1 150); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+        rm -rf "$old"
+        mv "$app" "$old" || exit 1
+        if mv "$new" "$app"; then rm -rf "$old"; else mv "$old" "$app"; exit 1; fi
+        open "$app"
+        """
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = ["-c", script, "macap-update", String(getpid()), staged.path, here.path, old.path]
+        do { try p.run() } catch { Log.shared.line("update: could not start the swap: \(error)"); return }
+        Log.shared.line("update: quitting so the new version can take the place of this one")
+        Log.shared.flush()
+        NSApp.terminate(nil)
     }
 }
 
@@ -2538,7 +2689,7 @@ if let at = CommandLine.arguments.firstIndex(of: "--check-update") {
     let sem = DispatchSemaphore(value: 0)
     var line = "update check failed"
     UpdateCheck.fetch { r in
-        if let r { line = "latest \(r.version) (\(r.url.absoluteString)), this copy \(mine), newer: \(UpdateCheck.isNewer(r.version, than: mine) ? "yes" : "no")" }
+        if let r { line = "latest \(r.version) (\(r.page.absoluteString)), this copy \(mine), newer: \(UpdateCheck.isNewer(r.version, than: mine) ? "yes" : "no"), one-click: \(r.signature != nil ? "yes" : "no")" }
         sem.signal()
     }
     while sem.wait(timeout: .now() + 0.05) == .timedOut { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
@@ -4586,6 +4737,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         pipeline.updateDisplayTarget()
         window.makeKeyAndOrderFront(nil)
         updateMenuVisibility()
+        if !targetFull { offerPendingUpdate() }
     }
 
     func windowDidResize(_ notification: Notification) {
@@ -4965,18 +5117,83 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         addItem(tr("显示日志", "Show Log"), #selector(menuRevealLog(_:)), to: menu)
         menu.addItem(.separator())
         if let n = UpdateCheck.newer {
-            addItem(tr("下载新版本 %@…", "Download New Version %@…", n.version), #selector(menuDownloadUpdate(_:)), to: menu)
+            addItem(tr("更新到 %@…", "Update to %@…", n.version), #selector(menuOfferUpdate(_:)), enabled: !updating, to: menu)
         }
         addItem(tr("检查更新…", "Check for Updates…"), #selector(menuCheckUpdate(_:)), to: menu)
         addItem(tr("自动检查更新", "Check for Updates Automatically"), #selector(menuToggleUpdateCheck(_:)), on: UpdateCheck.enabled, to: menu)
     }
 
-    @objc private func menuDownloadUpdate(_ sender: NSMenuItem) {
-        NSWorkspace.shared.open(UpdateCheck.newer?.url ?? UpdateCheck.releasesPage)
+    @objc private func menuOfferUpdate(_ sender: NSMenuItem) {
+        if let n = UpdateCheck.newer { offerUpdate(n, manual: true) }
     }
 
     @objc private func menuCheckUpdate(_ sender: NSMenuItem) {
-        UpdateCheck.now { [weak self] msg in self?.showStatus(msg, force: true) }
+        UpdateCheck.now(found: { [weak self] r in self?.offerUpdate(r, manual: true) },
+                        say: { [weak self] msg in self?.showStatus(msg, force: true) })
+    }
+
+    private var pendingUpdate: Release?
+    private var updating = false
+
+    /// Asks whether to update now. An automatic check does not interrupt a game in fullscreen: the question then waits
+    /// until the picture stops or fullscreen ends.
+    func offerUpdate(_ r: Release, manual: Bool) {
+        if !manual && pipeline.isStreaming && isBorderlessFullscreen {
+            if pendingUpdate == nil { Log.shared.line("update \(r.version): the question waits until the game picture stops") }
+            pendingUpdate = r; return
+        }
+        pendingUpdate = nil
+        guard !updating else { return }
+        window?.level = .normal
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.alertStyle = .informational
+        a.messageText = tr("Macap %@ 可以更新", "Macap %@ is available", r.version)
+        a.informativeText = tr("当前版本 %@。", "You have %@.", UpdateCheck.current) + "\n\n" + r.summary()
+        a.addButton(withTitle: tr("更新", "Update"))
+        a.addButton(withTitle: tr("以后", "Later"))
+        a.addButton(withTitle: tr("跳过这个版本", "Skip This Version"))
+        let resp = a.runModal()
+        window?.level = desiredWindowLevel
+        window?.makeKeyAndOrderFront(nil)
+        switch resp {
+        case .alertFirstButtonReturn: installUpdate(r)
+        case .alertThirdButtonReturn:
+            UpdateCheck.skipped = r.version
+            showStatus(tr("已跳过 %@。帮助 › 检查更新… 仍然可以安装", "Skipped %@. Help › Check for Updates… can still install it", r.version), force: true)
+        default: break
+        }
+    }
+
+    private func installUpdate(_ r: Release) {
+        updating = true
+        showStatus(tr("正在下载 Macap %@…", "Downloading Macap %@…", r.version), force: true)
+        Updater.prepare(r) { [weak self] result in
+            guard let self else { return }
+            self.updating = false
+            switch result {
+            case .success(let staged):
+                self.showStatus(tr("安装好了，Macap 马上重新打开", "Installed. Macap opens again in a moment"), force: true)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { Updater.swapAndRelaunch(staged: staged) }
+            case .failure(let f):
+                Log.shared.line("update \(r.version) failed: \(f)")
+                self.window?.level = .normal
+                NSApp.activate(ignoringOtherApps: true)
+                let a = NSAlert()
+                a.alertStyle = .warning
+                a.messageText = tr("没能自动更新到 %@", "Could not update to %@ automatically", r.version)
+                a.informativeText = f.text + "\n\n" + tr("可以从发布页下载 .dmg，再替换「应用程序」里的 Macap.app。", "You can download the .dmg from the release page and replace Macap.app in Applications.")
+                a.addButton(withTitle: tr("打开发布页", "Open Release Page"))
+                a.addButton(withTitle: tr("关闭", "Close"))
+                if a.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(r.page) }
+                self.window?.level = self.desiredWindowLevel
+            }
+        }
+    }
+
+    private func offerPendingUpdate() {
+        guard let r = pendingUpdate, !(pipeline.isStreaming && isBorderlessFullscreen) else { return }
+        DispatchQueue.main.async { self.offerUpdate(r, manual: false) }
     }
 
     @objc private func menuToggleUpdateCheck(_ sender: NSMenuItem) {
@@ -5208,7 +5425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     func begin() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
-            UpdateCheck.startAutomatic { [weak self] msg in self?.showStatus(msg, force: true) }
+            UpdateCheck.startAutomatic { [weak self] r in self?.offerUpdate(r, manual: false) }
         }
         if ProcessInfo.processInfo.environment["CI_HEADLESS"] == "1" {
             if opts.fileExplicit && opts.file.isEmpty { Log.shared.line("--file path is empty"); NSApp.terminate(nil); return }
@@ -5301,6 +5518,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             }
             if !active { self.liveStats = nil }
             self.streamActive = active
+            if !active { self.offerPendingUpdate() }
             self.updateMenuVisibility()
             // The player holds a controller, not the mouse, so macOS sees an idle user: keep the screen saver and display
             // sleep away while a picture plays.
