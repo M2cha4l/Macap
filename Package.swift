@@ -1,12 +1,10 @@
 // swift-tools-version: 5.10
-// Macap: single-file app plus the vendored RifeMetal package (GPU frame interpolation).
+// Macap: one app file plus the pure frame scheduler; frame interpolation comes from macOS 26 (VideoToolbox).
 import PackageDescription
 let package = Package(
     name: "Macap",
-    platforms: [.macOS(.v14)],
-    dependencies: [.package(path: "ThirdParty/RifeMetal")],
+    platforms: [.macOS("26.0")],
     targets: [.executableTarget(name: "Macap",
-                                dependencies: [.product(name: "RifeMetal", package: "RifeMetal")],
-                                path: ".", exclude: ["Resources", "Macap.app", "dist"], sources: ["main.swift"],
+                                path: ".", exclude: ["Resources", "Macap.app", "dist"], sources: ["main.swift", "Scheduler.swift"],
                                 swiftSettings: [.unsafeFlags(["-swift-version", "5"])])]
 )

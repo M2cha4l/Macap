@@ -12,7 +12,7 @@ Give these to the user as steps. They do them once.
 
 ## Tuning table
 
-### macOS 26 and later: system interpolation
+### Modes (macOS 26 and later)
 
 Macap uses the interpolation built into macOS. Each picture must be done in about 33 ms; Macap holds two pictures, so a few slow ones are absorbed.
 
@@ -25,30 +25,16 @@ Macap uses the interpolation built into macOS. Each picture must be done in abou
 
 The benchmark (`B`) times these modes in about 3 s and picks the highest one at 31 ms or less per picture (p95 38 ms or less). If a mode misses, it measures that mode once more and keeps the faster run. On an M1 Pro it picks Balanced at 2K. Confirm with the log: `skipped while busy` must stay near 0.
 
-### macOS 14–25: RIFE
-
-60 fps needs every picture within 25.5 ms. Starting points by chip; the benchmark (`B`) and the log decide.
-
-| Mac | Start with |
-|---|---|
-| M4 Max / M5 Max / Ultra | 4K + Quality |
-| M1 Max / M2 Max / M3 Max | 4K + Balanced |
-| M4 Pro / M5 Pro | 4K + Fast, or 2K + Balanced |
-| M1 Pro / M2 Pro / M3 Pro | 2K + Balanced (MetalFX on for a large screen) |
-| M3 / M4 / M5 with a fan | 2K + Fast, or 1080p + Balanced |
-| M1 / M2, any MacBook Air | 1080p + Balanced or Fast; one step lower when hot |
-
-Modes, fastest first: Fast (motion at 1/4 size), Balanced (1/3), Quality (1/2). Passthrough shows the card as is (use it for 60 fps games). MetalFX upscales the picture to the screen size for about 2 ms.
+On macOS 14–25 the installer puts Macap 1.0.6, which uses RIFE. Tune it with the skill as it was in that release: `https://github.com/M2cha4l/Macap/tree/v1.0.6/skills/macap`.
 
 ## Settings
 
-Domain `io.github.m2cha4l.macap`. Quit Macap first, then for example `defaults write io.github.m2cha4l.macap pref.mode -int 6`.
+Domain `io.github.m2cha4l.macap`. Quit Macap first, then for example `defaults write io.github.m2cha4l.macap pref.mode -int 3`.
 
 | Key | Values |
 |---|---|
-| `pref.mode` | 1 Passthrough. macOS 26+: 2 Fast, 3 Balanced, 8 Sharp, 7 Quality. macOS 14–25: 4 Fast, 6 Balanced, 5 Quality |
+| `pref.mode` | 1 Passthrough, 2 Fast, 3 Balanced, 8 Sharp, 7 Quality (4–6 were the RIFE modes; they now start in Balanced) |
 | `pref.maxWidth` | 0 = 4K, 2560 = 2K, 1920 = 1080p |
-| `pref.sharpness` | 0.0–1.0 |
 | `pref.device` | "" = auto, a device name, or `window:com.playstation.RemotePlay` |
 | `pref.audio` | "auto" on, "" off; `pref.audioGainDb` 0, 12, 20, 26 |
 | `pref.language` | en, zh, hi, es, ar, fr, ja |
@@ -56,7 +42,7 @@ Domain `io.github.m2cha4l.macap`. Quit Macap first, then for example `defaults w
 
 ## Keys
 
-`P` settings · `F` fullscreen · `B` benchmark · `1`–`5` Passthrough, Fast, Balanced, Sharp, Quality (macOS 14–25: `1`–`4`, no Sharp) · `X` MetalFX · `K` sharpening · `H` stats bar · `S` save the last second as a sample · `Q` quit.
+`P` settings · `F` fullscreen · `B` benchmark · `1`–`5` Passthrough, Fast, Balanced, Sharp, Quality · `X` MetalFX · `H` stats bar · `S` save the last second as a sample · `Q` quit.
 
 ## Log
 
@@ -64,9 +50,8 @@ Domain `io.github.m2cha4l.macap`. Quit Macap first, then for example `defaults w
 
 - `in 30.0 fps`: new game pictures per second. `out 60.0 fps`: pictures shown, about 2 × in.
 - `late` / `dropped`: in-between pictures that missed their refresh.
-- `stages all pictures: engine p50 / p95` (RIFE) or `stages: scale … engine … stitch` (system modes): interpolation time per picture. RIFE over 25.5 ms means missed pictures.
+- `stages: scale … cut … engine … stitch`: where the time of the last picture went. Over about 31 ms in total, pictures are skipped.
 - `skipped while busy so far N`: new game pictures Macap dropped because interpolation was still busy. If it grows, pick a faster mode. If it stays 0 while `in` is under 30, the game itself drops frames.
-- `rife check: orig BGRA r g b`: mean picture colour. Flat values under 20 mean a black picture.
 - Passthrough lines say `pass-through` and show the signal rate (a 30 fps game on a 60 Hz signal reads 60).
 
 ## Troubleshooting
@@ -78,9 +63,6 @@ Domain `io.github.m2cha4l.macap`. Quit Macap first, then for example `defaults w
 | `capture device lost` | USB link dropped | Same as above; Macap reconnects by itself every 1.5 s. |
 | `in` 25–29 and `skipped while busy` stays 0 | The game itself drops below 30 fps (GTA V on PS5 goes to 26–28) | Nothing to fix in Macap. |
 | `skipped while busy` grows | Interpolation too slow for the mode | One step faster mode (Sharp → Balanced → Fast). |
-| `out` far below 2 × in, engine over 25.5 ms | GPU too slow for the setting | One step faster mode or lower resolution. Close GPU-heavy apps (local LLMs, renders). |
-| Slowdown over time: engine p50 climbs by 5+ ms over hours | Fixed in 1.0.2 | Update with `scripts/install.sh`. If it still climbs, switching mode (`1` then `3`) resets it; report the log. |
-| Ghost copies of the compass when turning | Fixed in 1.0.3 | Update. |
-| Torn, speckled fences or grass when turning (1.0.3) | A HUD check in 1.0.3 | Fixed in 1.0.4; update. |
-| Characters torn or smeared when the camera turns fast | RIFE cannot follow large motion | On macOS 26+, update to 1.0.4: the system interpolation keeps characters whole. |
+| `out` far below 2 × in | Interpolation too slow for the setting | One step faster mode or lower resolution. Close GPU-heavy apps (local LLMs, renders). |
+| Characters torn or smeared when the camera turns fast | RIFE (Macap 1.0.3 and older on macOS 26) cannot follow large motion | Update with `scripts/install.sh`: the system interpolation keeps characters whole. |
 | "Macap quit unexpectedly" after clicking the window's close button | 1.0.0–1.0.4 freed the window on close, then used it while quitting | Fixed in 1.0.5; update. Quitting with ⌘Q did not crash. |

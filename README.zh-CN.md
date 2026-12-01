@@ -13,11 +13,11 @@ https://github.com/user-attachments/assets/f1690237-433f-407e-ae71-cc448c58586e
 1. 从[最新版本](https://github.com/M2cha4l/Macap/releases/latest)下载 `.dmg`，打开后把 Macap.app 拖进「应用程序」。
 2. 打开 Macap。Macap 没有经过 Apple 公证，所以 macOS 第一次会提示无法验证开发者。点「完成」，打开 系统设置 › 隐私与安全性，滚到「安全性」，点「仍要打开」并确认。只需要做一次。
 3. 允许摄像头和麦克风权限。
-4. 按 `B` 测速。约 3 秒后弹窗给出这台 Mac 能稳定运行的档位和分辨率，可以直接应用。macOS 26 上的 M1 Pro 会选均衡 + 2K。
+4. 先退出占用显卡或 CPU 的应用（游戏、视频、本地 AI 模型），再按 `B` 测速。约 3 秒后弹窗给出这台 Mac 能稳定运行的档位和分辨率，可以直接应用。macOS 26 上的 M1 Pro 会选均衡 + 2K。
 
 ![Macap 设置界面](docs/settings-zh.jpg)
 
-**更新**：从 1.0.5 起，Macap 每天在 GitHub 上检查一次新版本。它只向 `api.github.com` 发一个请求，不发送任何关于你或这台 Mac 的数据。有新版本时，Macap 会显示提示，并在「帮助」菜单里加上「下载新版本」。要马上检查，选 帮助 › 检查更新…。要关掉每天的检查，取消勾选 帮助 › 自动检查更新。
+**更新**：Macap 在启动时（一小时内最多一次）和运行期间每天一次，到 GitHub 检查新版本。每次只向 `api.github.com` 发一个请求，不发送任何关于你或这台 Mac 的数据。有新版本时，Macap 会显示提示，并在「帮助」菜单里加上「下载新版本」。要马上检查，选 帮助 › 检查更新…。要关掉每天的检查，取消勾选 帮助 › 自动检查更新。
 
 ### 让 AI 帮你安装和调设置
 
@@ -32,7 +32,7 @@ https://github.com/user-attachments/assets/f1690237-433f-407e-ae71-cc448c58586e
 
 ## 准备
 
-1. Mac：Apple Silicon（M1 到 M5），macOS 14 或更新。推荐 macOS 26 或更新，才有系统补帧（见「补帧档位」）。
+1. Mac：Apple Silicon（M1 到 M5），macOS 26 或更新。所有 Apple Silicon Mac 都能升级到 macOS 26。macOS 14–25 请用 [Macap 1.0.6](https://github.com/M2cha4l/Macap/releases/tag/v1.0.6)，这是支持它们的最后一个版本。
 2. PS5 设置（设一次即可）：
    - 关闭 HDCP（设定 › 系统 › HDMI）。不关会黑屏。
    - 关闭 HDR、VRR 和 120Hz 输出。
@@ -55,7 +55,7 @@ https://github.com/user-attachments/assets/f1690237-433f-407e-ae71-cc448c58586e
 
 ## 补帧档位
 
-macOS 26 及以上，Macap 用 macOS 自带的补帧（VideoToolbox）。镜头快速转动时，它能保持人物完整，快速移动的背景会稍微模糊，类似运动模糊。系统补帧一次最多处理 1280×720，所以高档位会把画面切成几块分别补帧。
+Macap 用 macOS 26 自带的补帧（VideoToolbox）。镜头快速转动时，它能保持人物完整，快速移动的背景会稍微模糊，类似运动模糊。系统补帧一次最多处理 1280×720，所以高档位会把画面切成几块分别补帧。
 
 | 档位 | 按键 | 做法 | 补帧分辨率 |
 |---|---|---|---|
@@ -76,16 +76,6 @@ macOS 26 及以上，Macap 用 macOS 自带的补帧（VideoToolbox）。镜头�
 
 按 `B` 找出这台 Mac 能用的最高档位。测速把每个档位依次测一遍，总共约 3 秒，然后选每张不超过 31 ms 的最高档位。33 ms 里剩下的时间留给采集和显示。应用之后按 `H` 看状态条：帧率要保持在 60 附近。
 
-### macOS 14–25：RIFE
-
-macOS 14–25 没有系统补帧，Macap 改用 GPU 上的 RIFE。按键 `2`–`4` 对应快速、均衡、画质（光流按 1/4、1/3、1/2 尺寸估算），`B` 给它们测速。M5 Max（40 核显卡）实测，每帧耗时：
-
-| 分辨率 | 快速 | 均衡 | 画质 |
-|---|---|---|---|
-| 4K | 6.0 ms | 11.1 ms | 23.3 ms |
-| 2K | 2.9 ms | 4.2 ms | 10.3 ms |
-| 1080p | 2.2 ms | 2.6 ms | 5.2 ms |
-
 ## 按键
 
 | 按键 | 作用 |
@@ -94,9 +84,8 @@ macOS 14–25 没有系统补帧，Macap 改用 GPU 上的 RIFE。按键 `2`–`
 | `F` / `⌘F` / 双击画面 | 全屏或窗口 |
 | 右键 / `M` | 弹出菜单 |
 | `B` | 测速：找出这台 Mac 能稳定运行的档位和分辨率 |
-| `1`–`5` | 直通、快速、均衡、清晰、画质（macOS 14–25：`1`–`4`，没有清晰） |
+| `1`–`5` | 直通、快速、均衡、清晰、画质 |
 | `X` | MetalFX 开关 |
-| `K` | 锐化：关 / 标准 / 强 |
 | `U` | USB 直读开关（10 Gbps 卡，需要先在菜单里安装组件） |
 | `H` | 状态条：帧率、延迟、丢帧 |
 | `S` | 保存最近 1 秒画面 |
@@ -116,6 +105,16 @@ macOS 14–25 没有系统补帧，Macap 改用 GPU 上的 RIFE。按键 `2`–`
 ./tools/package_dmg.sh      # 干净构建、自检、打包 .dmg
 ```
 
+回放回归测试需要保存过的样本（游戏中按 `S`），只在本机运行。它用全部四种模式回放 `tests/golden/clips.txt` 里的片段，把每张生成的画面与 `~/Library/Application Support/Macap/golden` 里认可过的基线逐字节比较：
+
+```sh
+tools/golden.sh baseline    # 第一次：把当前画面存为基线
+tools/golden.sh check       # 改动之后：完全相同则退出 0，否则生成新旧并排对比的网页
+tools/golden.sh accept      # 看过那个网页、新画面不差于旧画面之后
+```
+
+一次检查约 45 秒。基线存在时，`tools/release.sh` 会在打包前运行它。
+
 ## 已知限制
 
 - 只适合 30 帧游戏。60 帧游戏按 `1` 用直通。
@@ -130,4 +129,4 @@ Macap 基于 GD古仔 的 CaptureInterp v1.0.0 开发（MIT 许可）。采集�
 
 ## 许可
 
-本仓库代码采用 MIT 许可（`LICENSE`）。`ThirdParty/RifeMetal` 基于 rife-metal（Apache-2.0）、OpenDuckFrame（MIT）和 Practical-RIFE 模型权重（MIT），见 `THIRD_PARTY_NOTICES.md`。
+本仓库代码采用 MIT 许可（`LICENSE`）。1.0.6 及之前的版本还附带 RIFE（rife-metal、OpenDuckFrame、Practical-RIFE），见 `THIRD_PARTY_NOTICES.md`。

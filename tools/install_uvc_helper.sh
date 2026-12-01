@@ -80,7 +80,7 @@ if [[ -x "$PREBUILT_BIN" && "${FORCE_BUILD_HELPER:-0}" != "1" ]]; then
     /bin/cp "$PREBUILT_BIN" "$TMP_BIN"
     /bin/chmod 0755 "$TMP_BIN"
 elif [[ -f "$SRC_C" ]]; then
-    clang -O2 -mmacosx-version-min=14.0 -Wall -Wextra -Werror "$SRC_C" \
+    clang -O2 -mmacosx-version-min=26.0 -Wall -Wextra -Werror "$SRC_C" \
         -framework IOKit -framework IOSurface -framework CoreFoundation \
         -o "$TMP_BIN"
 else

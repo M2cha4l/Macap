@@ -1,6 +1,6 @@
 #!/bin/zsh
-# Build standalone Macap.app next to this script (macOS 14.0+ Apple Silicon).
-# Resource bundles and the prebuilt 10G UVC helper are embedded inside Contents/Resources,
+# Build standalone Macap.app next to this script (macOS 26+ Apple Silicon).
+# Translations and the prebuilt 10G UVC helper are embedded inside Contents/Resources,
 # so Macap.app can be moved to /Applications or packaged into a .dmg without .build.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -17,9 +17,9 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>Macap</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.0.6</string>
-<key>CFBundleVersion</key><string>106</string>
-<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>CFBundleShortVersionString</key><string>1.1.0</string>
+<key>CFBundleVersion</key><string>110</string>
+<key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSCameraUsageDescription</key><string>Macap reads the capture card picture to interpolate frames.</string>
 <key>NSMicrophoneUsageDescription</key><string>Macap plays the capture card audio.</string>
@@ -34,15 +34,14 @@ find "$APP/Contents/Resources" -maxdepth 1 -name "*.lproj" -exec rm -rf {} +
 cp -R Resources/*.lproj "$APP/Contents/Resources/" 2>/dev/null || true
 
 if [[ -f tools/uvc_bulk_helper.c ]]; then
-    clang -O2 -mmacosx-version-min=14.0 -Wall -Wextra -Werror tools/uvc_bulk_helper.c \
+    clang -O2 -mmacosx-version-min=26.0 -Wall -Wextra -Werror tools/uvc_bulk_helper.c \
         -framework IOKit -framework IOSurface -framework CoreFoundation \
         -o "$APP/Contents/Resources/helper/macap-uvc-helper"
     cp tools/install_uvc_helper.sh "$APP/Contents/Resources/helper/install_uvc_helper.sh"
     chmod 0755 "$APP/Contents/Resources/helper/macap-uvc-helper" "$APP/Contents/Resources/helper/install_uvc_helper.sh"
 fi
 
-find "$APP/Contents/Resources" -maxdepth 1 -name '*.bundle' -exec rm -rf {} +
-cp -R .build/release/*.bundle "$APP/Contents/Resources/"
+find "$APP/Contents/Resources" -maxdepth 1 -name '*.bundle' -exec rm -rf {} +   # RIFE weights, up to 1.0.6
 
 if [[ "${CLEAN_DIST_BUILD:-0}" == "1" ]]; then
     strip -x "$APP/Contents/MacOS/Macap"
