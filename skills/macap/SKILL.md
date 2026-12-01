@@ -51,6 +51,6 @@ Run `scripts/stats.sh` first, then match the symptom in [REFERENCE.md](REFERENCE
 ## Example
 
 User: "Install Macap and make it run smooth on my M1 Pro."
-1. `scripts/install.sh` → "Installed 1.0.6 to /Applications/Macap.app".
+1. `scripts/install.sh` → "Installed 1.1.0 to /Applications/Macap.app".
 2. User allows the camera, sets up the PS5, plays 2 minutes.
 3. `scripts/stats.sh` → `in 29.4 out 58.8 engine p50 23.0 … skipped 0` at 2K Balanced on macOS 26: within budget, keep it. If `skipped` kept growing: switch to Fast (`2`).
