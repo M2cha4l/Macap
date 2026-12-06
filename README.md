@@ -59,11 +59,11 @@ Macap uses the frame interpolation built into macOS 26 (VideoToolbox). When the 
 
 | Mode | Key | How | Interpolated at |
 |---|---|---|---|
-| Passthrough | `1` | No interpolation, no added delay. Use it for 60 fps games. | – |
-| Fast | `2` | The whole picture in one pass. Softest. | 1280×720 |
-| Balanced | `3` | 4 tiles. The default. Use it with 2K resolution. | 2496×1404 |
-| Sharp | `4` | 9 small tiles. A little sharper than Balanced. | 2752×1548 |
-| Quality | `5` | 9 tiles. Use it with 4K resolution. | 3200×1800 |
+| Passthrough | `1` | No interpolation. Shows the captured picture. | – |
+| Fast | `2` | The whole picture, at up to 1280×720. | 1280×720 |
+| Balanced | `3` | 4 tiles of 1280×720. The default. | 2496×1404 |
+| Sharp | `4` | 9 tiles of 960×540. | 2752×1548 |
+| Quality | `5` | 9 tiles of 1120×632. | 3200×1800 |
 
 A steady 60 fps needs each picture in about 33 ms. Measured on an M1 Pro with 2K resolution:
 
@@ -72,7 +72,7 @@ A steady 60 fps needs each picture in about 33 ms. Measured on an M1 Pro with 2K
 | Fast | about 15 ms | 60 fps |
 | Balanced | 22–24 ms, up to 45 ms in busy scenes | 60 fps; a two-picture buffer absorbs the slow ones |
 | Sharp | about 34 ms | too slow: about 4 pictures skipped per second |
-| Quality | not measured | needs a faster Mac |
+| Quality | not measured | – |
 
 Press `B` to find the best mode for your Mac. It times each mode, about 3 s in all, and picks the highest one that needs 31 ms or less per picture. The rest of the 33 ms is for capture and display. After you apply it, watch the stats bar (`H`): the frame rate must stay near 60.
 
