@@ -2026,6 +2026,11 @@ final class RawUVCCapture {
         if !Updater.verify(signed, signature: sig) || Updater.verify(signed + Data([0]), signature: sig) {
             fputs("SELFTEST FAIL: update signature check\n", stderr); return false
         }
+        let os26 = OperatingSystemVersion(majorVersion: 26, minorVersion: 1, patchVersion: 0)
+        for (minimum, ok) in [("26.0", true), ("26.1", true), ("26.1.1", false), ("27.0", false), ("14", true), (nil, true)] as [(String?, Bool)]
+            where Updater.runs(minimum: minimum, on: os26) != ok {
+            fputs("SELFTEST FAIL: update runs(minimum: \(minimum ?? "nil")) on 26.1 should be \(ok)\n", stderr); return false
+        }
         for (now, last, due) in [(1000.0 + 3599, 1000.0, false), (1000.0 + 3600, 1000.0, true), (5000.0, 0.0, true)]
             where UpdateCheck.due(now: now, lastCheck: last) != due {
             fputs("SELFTEST FAIL: update check due(\(now), \(last)) should be \(due)\n", stderr); return false
@@ -2588,7 +2593,7 @@ enum Updater {
     static let publicKey = "S3BsbQntZI5BhqpIAdVseCqGgB5J+ILVIgCYTzts4gk="
 
     enum Failure: Error {
-        case cannotReplace, noSignature, download, signature, mount, wrongApp(String), copy
+        case cannotReplace, noSignature, download, signature, mount, wrongApp(String), needsMacOS(String), copy
         var text: String {
             switch self {
             case .cannotReplace: return tr("Macap 不在可以替换的位置（比如还在磁盘映像里）。", "Macap cannot replace itself where it is (for example, still inside the disk image).")
@@ -2597,6 +2602,7 @@ enum Updater {
             case .signature: return tr("下载的文件签名不对，已经丢弃。", "The download does not match its signature and was discarded.")
             case .mount: return tr("打不开下载的磁盘映像。", "The downloaded disk image could not be opened.")
             case .wrongApp(let why): return tr("下载的 app 不对：", "The downloaded app is not right: ") + why
+            case .needsMacOS(let v): return tr("这个版本需要 macOS %@ 或更新。请继续使用当前版本。", "This version needs macOS %@ or later. Keep using this version.", v)
             case .copy: return tr("复制新版本失败。", "Copying the new version failed.")
             }
         }
@@ -2607,6 +2613,15 @@ enum Updater {
         let b = Bundle.main.bundleURL, p = b.path
         if p.hasPrefix("/Volumes/") || p.contains("/AppTranslocation/") { return nil }
         return FileManager.default.isWritableFile(atPath: b.deletingLastPathComponent().path) ? b : nil
+    }
+
+    /// Whether a bundle with `LSMinimumSystemVersion` = `minimum` runs on `os`. A missing value runs anywhere.
+    static func runs(minimum: String?, on os: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> Bool {
+        guard let minimum else { return true }
+        let need = minimum.split(separator: ".").map { Int($0) ?? 0 } + [0, 0, 0]
+        let have = [os.majorVersion, os.minorVersion, os.patchVersion]
+        for i in 0..<3 where need[i] != have[i] { return have[i] > need[i] }
+        return true
     }
 
     static func verify(_ data: Data, signature: String) -> Bool {
@@ -2650,6 +2665,11 @@ enum Updater {
                 let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
                 guard info?["CFBundleIdentifier"] as? String == Bundle.main.bundleIdentifier else { return .failure(.wrongApp(tr("标识不同", "a different bundle id"))) }
                 guard info?["CFBundleShortVersionString"] as? String == r.version else { return .failure(.wrongApp(tr("版本号不对", "a different version"))) }
+                let minimum = info?["LSMinimumSystemVersion"] as? String
+                guard runs(minimum: minimum) else {
+                    Log.shared.line("update: \(r.version) needs macOS \(minimum ?? "?"); this Mac has \(ProcessInfo.processInfo.operatingSystemVersionString)")
+                    return .failure(.needsMacOS(minimum ?? "?"))
+                }
                 guard run("/usr/bin/codesign", ["--verify", "--strict", app.path]) == 0 else { return .failure(.wrongApp(tr("代码签名无效", "an invalid code signature"))) }
                 let staged = here.deletingLastPathComponent().appendingPathComponent(".Macap-\(r.version)-update.app")
                 try? FileManager.default.removeItem(at: staged)
@@ -4785,24 +4805,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                      options: { modes.map(\.title) },
                      current: { modes.firstIndex(of: p.requestedMode) ?? -1 },
                      apply: { p.setMode(modes[$0]) },
-                     note: notes([tr("不补帧，不加延迟。60 帧游戏用这档。", "No interpolation, no added delay. Use it for 60 fps games."),
-                           tr("整幅画面按 720p 补帧。最快，画面最软。", "Interpolates the whole picture at 720p. Fastest, softest picture."),
-                           tr("分 4 块按约 2.5K 补帧。推荐，配 2K 分辨率。", "Interpolates 4 tiles at about 2.5K. Recommended, with 2K resolution."),
-                           tr("分 9 小块按约 2.75K 补帧。比均衡细一些，余量小。", "Interpolates 9 small tiles at about 2.75K. A little sharper than Balanced, less headroom."),
-                           tr("分 9 块按约 3K 补帧。需要 4K 分辨率和更快的 Mac。", "Interpolates 9 tiles at about 3K. Needs 4K resolution and a faster Mac.")])),
+                     note: notes([tr("不补帧，直接显示采集画面。", "No interpolation. Shows the captured picture."),
+                           tr("整幅画面缩到 1280×720 以内补帧。", "Interpolates the whole picture at up to 1280×720."),
+                           tr("分 4 块补帧，每块 1280×720，拼成 2496×1404。", "Interpolates 4 tiles of 1280×720, joined into 2496×1404."),
+                           tr("分 9 块补帧，每块 960×540，拼成 2752×1548。", "Interpolates 9 tiles of 960×540, joined into 2752×1548."),
+                           tr("分 9 块补帧，每块 1120×632，拼成 3200×1800。", "Interpolates 9 tiles of 1120×632, joined into 3200×1800.")])),
             MenuItem(title: tr("分辨率", "Resolution"), symbol: "viewfinder",
                      options: { ["4K", "2K", "1080p"] },
                      current: { let w = p.currentMaxWidth; return w == 0 ? 0 : (w <= 1920 ? 2 : 1) },
                      apply: { p.selectMaxWidth(widths[$0]) },
-                     note: notes([tr("按 4K 采集。补帧通常跑不动，适合直通。", "Captures at 4K. Usually too slow to interpolate. Good for passthrough."),
-                                  tr("推荐。4K 信号缩到 2K 再补帧。", "Recommended. Scales 4K down to 2K before interpolation."),
-                                  tr("最快，画面最软。", "Fastest, softest picture.")])),
+                     note: notes([tr("按 3840×2160 采集。", "Captures at 3840×2160."),
+                                  tr("按 2560×1440 采集。", "Captures at 2560×1440."),
+                                  tr("按 1920×1080 采集。", "Captures at 1920×1080.")])),
             MenuItem(title: "MetalFX", symbol: "arrow.up.left.and.arrow.down.right",
                      options: { [tr("关", "Off"), tr("开", "On")] },
                      current: { p.upscaler.mode == .metalfx ? 1 : 0 },
                      apply: { if ($0 == 1) != (p.upscaler.mode == .metalfx) { p.toggleUpscale() } },
-                     note: notes([tr("由系统拉伸到屏幕大小，文字偏软。", "macOS stretches the picture to the screen. Text looks soft."),
-                                  tr("用 MetalFX 放大到屏幕大小，文字更清晰。每帧约 2 ms。", "MetalFX scales the picture to the screen. Text is sharper. About 2 ms per frame.")])),
+                     note: notes([tr("由 macOS 拉伸到屏幕尺寸。", "macOS scales the picture to the screen."),
+                                  tr("由 MetalFX 放大到屏幕尺寸。", "MetalFX scales the picture to the screen.")])),
             MenuItem(title: tr("状态条", "Stats"), symbol: "chart.xyaxis.line",
                      options: { [tr("隐藏", "Hide"), tr("显示", "Show")] },
                      current: { [unowned self] in self.hudPinned ? 1 : 0 },
@@ -4818,10 +4838,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                      },
                      apply: { if $0 == 0 { p.setAudioEnabled(false) } else { p.setAudioGainDb(gains[$0 - 1]) } },
                      note: notes([tr("不播放采集卡的声音。", "Capture card audio off."),
-                                  tr("原始音量，通常偏轻。", "Original level. Usually quiet."),
-                                  tr("适中。", "Medium."),
-                                  tr("默认。", "Default."),
-                                  tr("最响。声音大时可能破音。", "Loudest. Loud scenes may clip.")])),
+                                  tr("原始音量。", "Original level."),
+                                  tr("放大 12 dB。", "Adds 12 dB."),
+                                  tr("放大 20 dB。默认值。", "Adds 20 dB. Default."),
+                                  tr("放大 26 dB。", "Adds 26 dB.")])),
             MenuItem(title: tr("输入", "Input"), symbol: "cable.connector",
                      options: { [tr("自动", "Auto")] + videoDevices().map(\.localizedName) + [tr("PS Remote Play 窗口", "PS Remote Play Window"), tr("重新查找", "Rescan")] },
                      current: {
@@ -4842,7 +4862,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                          let devs = videoDevices()
                          if i == 0 { return tr("自动找采集卡；没有采集卡时用 PS Remote Play 窗口。PS5 要关闭 HDCP，否则黑屏。", "Finds the capture card, or the PS Remote Play window when there is no card. Turn off HDCP on the PS5, or the picture stays black.") }
                          if i <= devs.count { return devs[i - 1].deviceType == .external ? tr("只用这台设备。", "Use only this device.") : tr("只用这台设备。它不是采集卡。", "Use only this device. It is not a capture card.") }
-                         if i == devs.count + 1 { return tr("不在家时用：补 PS Remote Play 的画面。需要屏幕录制权限。画质和延迟不如采集卡。", "For play away from home: interpolates the PS Remote Play picture. Needs Screen Recording access. Picture and delay are worse than a capture card.") }
+                         if i == devs.count + 1 { return tr("补帧 PS Remote Play 窗口的画面。需要屏幕录制权限。", "Interpolates the PS Remote Play window. Needs Screen Recording access.") }
                          return tr("重新查找设备。", "Look for devices again.")
                      }),
             MenuItem(title: tr("屏幕", "Display"), symbol: "display",
@@ -4874,12 +4894,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                      },
                      note: { [unowned self] i in
                          switch i {
-                         case 0: return self.runningBenchmark ? tr("测速中，完成后弹窗显示结果。", "Benchmarking. The results open in a window.") : tr("约 3 秒，测出这台 Mac 能用哪一档。", "About 3 s. Finds the settings this Mac can hold.")
+                         case 0: return self.runningBenchmark ? tr("测速中，完成后弹窗显示结果。", "Benchmarking. The results open in a window.") : tr("测量每一档的补帧耗时，并推荐一档。", "Times each mode and recommends one.")
                          case 1: return self.isBorderlessFullscreen ? tr("回到窗口。", "Back to a window.") : tr("无边框全屏。", "Borderless fullscreen.")
                          default:
                              if p.usingRawUSB { return tr("已开启。再按一次关闭。", "On. Press again to turn it off.") }
                              return RawUVCCapture.verifyHelperBinary(RawUVCCapture.installedHelperPath).ok
-                                 ? tr("绕过系统驱动读 USB，4K60 不丢帧。", "Reads USB directly. 4K60 without drops.")
+                                 ? tr("不经过系统驱动，直接从 USB 读取画面。", "Reads video from USB directly, without the system driver.")
                                  : tr("需要先安装直读组件，安装时要管理员密码。", "Install the USB helper first. It asks for an admin password.")
                          }
                      }),
@@ -5182,6 +5202,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 let a = NSAlert()
                 a.alertStyle = .warning
                 a.messageText = tr("没能自动更新到 %@", "Could not update to %@ automatically", r.version)
+                if case .needsMacOS = f {
+                    UpdateCheck.skipped = r.version
+                    a.informativeText = f.text
+                    a.addButton(withTitle: tr("好", "OK"))
+                    a.runModal()
+                    self.window?.level = self.desiredWindowLevel
+                    return
+                }
                 a.informativeText = f.text + "\n\n" + tr("可以从发布页下载 .dmg，再替换「应用程序」里的 Macap.app。", "You can download the .dmg from the release page and replace Macap.app in Applications.")
                 a.addButton(withTitle: tr("打开发布页", "Open Release Page"))
                 a.addButton(withTitle: tr("关闭", "Close"))
