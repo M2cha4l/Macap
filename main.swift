@@ -289,6 +289,40 @@ func audioDevices() -> [AVCaptureDevice] {
     AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified).devices
 }
 
+/// Picks the audio input that belongs to the capture card. Pure, so --selftest can check it.
+enum CaptureAudioMatch {
+    struct Candidate { let name: String; let modelID: String; let uniqueID: String; let external: Bool }
+
+    /// "UVC Camera VendorID_4057 ProductID_156" -> "0FD9:009C", the form USB audio puts in its modelID.
+    static func usbID(videoModelID m: String) -> String? {
+        func num(_ key: String) -> Int? {
+            guard let r = m.range(of: key) else { return nil }
+            return Int(m[r.upperBound...].prefix(while: \.isNumber))
+        }
+        guard let v = num("VendorID_"), let p = num("ProductID_") else { return nil }
+        return String(format: "%04X:%04X", v, p)
+    }
+
+    static func isVirtualOrPhone(_ c: Candidate) -> Bool {
+        ["iPhone", "iPad", "Virtual", "Oray", "WeMeet", "BlackHole", "MacBook"].contains { c.name.localizedCaseInsensitiveContains($0) }
+            || ["iPhone", "iPad"].contains { c.modelID.localizedCaseInsensitiveContains($0) }
+    }
+
+    /// mode: "auto" or part of a device name. Returns the index into candidates.
+    static func pick(mode: String, videoName: String, videoModelID: String, candidates: [Candidate]) -> Int? {
+        func first(_ test: (Candidate) -> Bool) -> Int? { candidates.firstIndex(where: test) }
+        guard mode == "auto" else { return mode.isEmpty ? nil : first { $0.name.localizedCaseInsensitiveContains(mode) } }
+        // Same USB device as the picture: the card's audio may have a generic name such as "HDMI".
+        if let id = usbID(videoModelID: videoModelID), let i = first({ $0.modelID.localizedCaseInsensitiveContains(id) }) { return i }
+        if !videoName.isEmpty {
+            let prefix = String(videoName.prefix(12))
+            if let i = first({ $0.name.localizedCaseInsensitiveContains(prefix) }) { return i }
+            if let i = first({ $0.modelID.localizedCaseInsensitiveContains(videoName) || $0.uniqueID.localizedCaseInsensitiveContains(videoName) }) { return i }
+        }
+        return first { $0.external && !isVirtualOrPhone($0) }
+    }
+}
+
 /// Capture cards show up as external devices; in auto mode, ONLY select genuine external capture cards
 /// and never surprise-open the user's built-in FaceTime or Continuity iPhone selfie camera.
 func preferredVideoDevice(_ name: String) -> AVCaptureDevice? {
@@ -2013,6 +2047,25 @@ final class RawUVCCapture {
             where UpdateCheck.isNewer(a, than: b) != newer {
             fputs("SELFTEST FAIL: isNewer(\(a), than: \(b)) should be \(newer)\n", stderr); return false
         }
+        // Capture audio pick: a card whose audio input has a generic name (issue #6) and the Elgato.
+        typealias AC = CaptureAudioMatch.Candidate
+        let jyjsAudio = [AC(name: "OrayVirtualAudioDevice", modelID: "Oray", uniqueID: "oray", external: false),
+                         AC(name: "HDMI", modelID: "JYJS UX535 4K144:1B80:E132", uniqueID: "AppleUSBAudioEngine:JYJS:JYJS UX535 4K144:1:3", external: false),
+                         AC(name: "MacBook Pro麦克风", modelID: "Digital Mic", uniqueID: "BuiltInMicrophoneDevice", external: false)]
+        let elgatoAudio = [AC(name: "MacBook Pro Microphone", modelID: "Digital Mic", uniqueID: "BuiltInMicrophoneDevice", external: false),
+                           AC(name: "aaaa Microphone", modelID: "iPhone Mic", uniqueID: "D95E", external: false),
+                           AC(name: "Elgato 4K X", modelID: "Elgato 4K X:0FD9:009C", uniqueID: "AppleUSBAudioEngine:Elgato:Elgato 4K X:A7:3", external: false)]
+        let phoneOnly = [AC(name: "aaaa Microphone", modelID: "iPhone Mic", uniqueID: "D95E", external: true)]
+        for (mode, name, model, list, want) in [
+            ("auto", "JYJS UX535 4K144", "UVC Camera VendorID_7040 ProductID_57650", jyjsAudio, 1),   // USB id 1B80:E132
+            ("auto", "JYJS UX535 4K144", "", jyjsAudio, 1),                                          // card name in the unique ID
+            ("auto", "Elgato 4K X", "UVC Camera VendorID_4057 ProductID_156", elgatoAudio, 2),
+            ("auto", "USB 3.2 Capture", "", phoneOnly, -1),
+            ("HDMI", "", "", jyjsAudio, 1),
+            ("", "Elgato 4K X", "", elgatoAudio, -1)] as [(String, String, String, [AC], Int)]
+            where (CaptureAudioMatch.pick(mode: mode, videoName: name, videoModelID: model, candidates: list) ?? -1) != want {
+            fputs("SELFTEST FAIL: capture audio pick(\(mode), \(name)) should be \(want)\n", stderr); return false
+        }
         // One-click update: release parsing, and the signature check with the shipped public key.
         let json = #"{"tag_name":"v1.2.0","html_url":"https://x/r","body":"**New** thing\n\n---\n\n新东西\n\nSHA-256: `ab`","assets":[{"name":"Macap-v1.2.0-macOS-arm64.dmg","browser_download_url":"https://x/a.dmg"},{"name":"Macap-v1.2.0-macOS-arm64.dmg.sig","browser_download_url":"https://x/a.dmg.sig"}]}"#
         guard let rel = UpdateCheck.parse(Data(json.utf8)), rel.version == "1.2.0", rel.dmg?.lastPathComponent == "a.dmg",
@@ -2842,30 +2895,33 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         }
     }
 
-    private func attachCaptureAudio(to sess: AVCaptureSession, matchingHint: String) {
+    private func attachCaptureAudio(to sess: AVCaptureSession, videoName: String, videoModelID: String) {
         configLock.lock()
         let audioMode = audioModePref
         let gain = audioGainDbPref
         let vol = audioVolumePref
         configLock.unlock()
         guard !audioMode.isEmpty else { return }
-        let wantAudio = audioMode == "auto" ? String(matchingHint.prefix(12)) : audioMode
-        func isVirtualOrPhoneMic(_ d: AVCaptureDevice) -> Bool {
-            ["iPhone", "iPad", "Virtual", "Oray", "WeMeet", "BlackHole", "MacBook"].contains {
-                d.localizedName.localizedCaseInsensitiveContains($0)
-            }
+        let devs = audioDevices()
+        let candidates = devs.map {
+            CaptureAudioMatch.Candidate(name: $0.localizedName, modelID: $0.modelID, uniqueID: $0.uniqueID, external: $0.deviceType == .external)
         }
-        if let mic = audioDevices().first(where: { $0.localizedName.localizedCaseInsensitiveContains(wantAudio) })
-            ?? (audioMode == "auto" ? audioDevices().first(where: { $0.deviceType == .external && !isVirtualOrPhoneMic($0) }) : nil),
-           let micIn = try? AVCaptureDeviceInput(device: mic), sess.canAddInput(micIn) {
-            sess.addInput(micIn)
-            let delayed = AudioDelay(gainDb: gain, volume: vol)
-            delayed.session = sess
-            let aout = AVCaptureAudioDataOutput()
-            aout.setSampleBufferDelegate(delayed, queue: audioQueue)
-            if sess.canAddOutput(aout) { sess.addOutput(aout); audio = delayed }
-            Log.shared.line("audio: \(mic.localizedName) (delayed to match the picture, volume \(vol))")
+        guard let i = CaptureAudioMatch.pick(mode: audioMode, videoName: videoName, videoModelID: videoModelID, candidates: candidates) else {
+            Log.shared.line("audio: no input matched \"\(audioMode)\" for \(videoName); audio inputs: \(devs.map(\.localizedName).joined(separator: ", ")) (choose one with --audio <name>)")
+            return
         }
+        let mic = devs[i]
+        guard let micIn = try? AVCaptureDeviceInput(device: mic), sess.canAddInput(micIn) else {
+            Log.shared.line("audio: could not open \(mic.localizedName)")
+            return
+        }
+        sess.addInput(micIn)
+        let delayed = AudioDelay(gainDb: gain, volume: vol)
+        delayed.session = sess
+        let aout = AVCaptureAudioDataOutput()
+        aout.setSampleBufferDelegate(delayed, queue: audioQueue)
+        if sess.canAddOutput(aout) { sess.addOutput(aout); audio = delayed }
+        Log.shared.line("audio: \(mic.localizedName) (delayed to match the picture, volume \(vol))")
     }
 
     private func clearAVSession() {
@@ -2930,7 +2986,8 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
                 Log.shared.line("audio: \(deviceName) (raw-usb 48kHz PCM, delayed to match the picture, volume \(vol))")
             } else if !capturedWhole {
                 session.beginConfiguration()
-                attachCaptureAudio(to: session, matchingHint: deviceName)
+                attachCaptureAudio(to: session, videoName: deviceName,
+                                   videoModelID: videoDevices().first { $0.localizedName == deviceName }?.modelID ?? "")
                 session.commitConfiguration()
                 if !session.inputs.isEmpty { session.startRunning() }
             } else {
@@ -3303,7 +3360,7 @@ final class Pipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             out.setSampleBufferDelegate(self, queue: captureQueue)
             guard session.canAddOutput(out) else { session.commitConfiguration(); return false }
             session.addOutput(out)
-            attachCaptureAudio(to: session, matchingHint: dev.localizedName)
+            attachCaptureAudio(to: session, videoName: dev.localizedName, videoModelID: dev.modelID)
             session.commitConfiguration()
         } catch {
             Log.shared.line("capture setup failed: \(error.localizedDescription)"); return false
