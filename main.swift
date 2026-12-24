@@ -837,11 +837,14 @@ final class AudioDelay: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
     private var stopped = false
     private var gainDb = opts.audioGainDb
     private var volume = Float(opts.audioVolume)
-    private var baseline: Double?
+    private var baseline: Double?, excess: [Double] = []     // backlog above the nominal delay: normal value, recent readings
     private var lastCheck = hostNow()
     private(set) var buffers = 0, resyncs = 0, failures = 0
     weak var session: AVCaptureSession?
     private var dbg = ""
+    private var limiter: Limiter?, shifter: DelayShift?, soundRate = 0.0
+    private var shifts = 0
+    private var peakIn: Float = 0, lowestGain: Float = 1     // since the last snapshot, for the log
     private var cfgObserver: NSObjectProtocol?
 
     init(gainDb: Double = opts.audioGainDb, volume: Double = opts.audioVolume) {
@@ -870,8 +873,9 @@ final class AudioDelay: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
     }
     func takeSnapshot() -> (buffers: Int, resyncs: Int, failures: Int, delay: Double, dbg: String) {
         lock.lock(); defer { lock.unlock() }
-        let snap = (buffers, resyncs, failures, delayMs, dbg)
-        buffers = 0; resyncs = 0; failures = 0
+        let level = String(format: "input peak %.1f dB, limiter %.1f dB, delay shifts %d, ", 20 * log10(max(peakIn, 1e-5)), 20 * log10(lowestGain), shifts)
+        let snap = (buffers, resyncs, failures, delayMs, level + dbg)
+        buffers = 0; resyncs = 0; failures = 0; peakIn = 0; lowestGain = 1; shifts = 0
         return snap
     }
 
@@ -889,7 +893,7 @@ final class AudioDelay: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
         lock.lock(); let curVol = volume; lock.unlock()
         player.volume = curVol
         scheduled = 0
-        baseline = nil; lastCheck = hostNow()
+        baseline = nil; excess = []; lastCheck = hostNow()
         let n = AVAudioFrameCount(max(1, fmt.sampleRate * min(500, max(0, delay.isFinite ? delay : 0)) / 1000))   // never trust the delay blindly: an absurd value overflowed here
         if let silence = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: n) {
             silence.frameLength = n
@@ -947,46 +951,73 @@ final class AudioDelay: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
         enqueuePCMBuffer(buf, fmt: fmt)
     }
 
-    private func enqueuePCMBuffer(_ buf: AVAudioPCMBuffer, fmt: AVAudioFormat) {
-        let n = buf.frameLength
-        // Many HDMI capture cards hand over sound far below normal level: amplify, with a hard limit at full scale.
-        lock.lock(); let curGainDb = gainDb; lock.unlock()
-        var peak: Float = 0
-        if curGainDb != 0, fmt.commonFormat == .pcmFormatFloat32 {
-            var g = Float(pow(10.0, curGainDb / 20.0)), lo: Float = -1, hi: Float = 1
-            for b in UnsafeMutableAudioBufferListPointer(buf.mutableAudioBufferList) {
-                guard let d = b.mData else { continue }
-                let f = d.assumingMemoryBound(to: Float.self), c = vDSP_Length(Int(b.mDataByteSize) / 4)
-                vDSP_vsmul(f, 1, &g, f, 1, c)
-                vDSP_vclip(f, 1, &lo, &hi, f, 1, c)
-                var p: Float = 0; vDSP_maxmgv(f, 1, &p, c); peak = max(peak, p)
-            }
-        }
+    private func enqueuePCMBuffer(_ input: AVAudioPCMBuffer, fmt: AVAudioFormat) {
+        // Only this format is processed (every capture card seen so far delivers it); others play as they come.
+        let floats = fmt.commonFormat == .pcmFormatFloat32 && !fmt.isInterleaved ? input.floatChannelData : nil
+        let channels = Int(fmt.channelCount), rate = fmt.sampleRate
+        let lookaheadMs = floats == nil ? 0 : Limiter.lookaheadMs      // the limiter already holds the sound this long
         lock.lock()
         if stopped { lock.unlock(); return }
+        let curGainDb = gainDb
         var restartNow = needsRestart || format != fmt
-        // Follow the picture's hold, but only in steps: every change is a small audible skip.
-        if abs(wantedDelayMs - delayMs) > 12 { delayMs = wantedDelayMs; restartNow = true }
-        let delay = delayMs
+        // Follow the picture's hold: small changes by playing slightly faster or slower, large ones (a new mode) at once.
+        let change = wantedDelayMs - delayMs
+        var move = 0.0
+        if restartNow || abs(change) > (floats == nil ? 12 : 60) {
+            restartNow = true; delayMs = wantedDelayMs
+        } else if floats != nil, abs(change) > 6, shifter?.busy == false {
+            move = change; delayMs = wantedDelayMs
+        }
+        let delay = delayMs - lookaheadMs
         needsRestart = false
         lock.unlock()
-        // The audio device's clock drifts against the output's; re-queue when the backlog has wandered.
+        // The audio device's clock drifts against the output's, which slowly changes the backlog.
         let now = hostNow()
-        if !restartNow, CMTimeGetSeconds(CMTimeSubtract(now, lastCheck)) > 2 {
+        if !restartNow, move == 0, shifter?.busy != true, CMTimeGetSeconds(CMTimeSubtract(now, lastCheck)) > 2 {
             lastCheck = now
-            // The measured backlog carries a fixed offset (output latency), so compare against the
-            // value seen shortly after the last restart rather than against the nominal delay.
             if let d = depthMs(fmt) {
                 // Measured backlog sits about 50 ms above the nominal delay when healthy.
                 if d < delay + 10 || d > delay + 95 { restartNow = true; lock.lock(); resyncs += 1; lock.unlock() }
+                excess.append(d - delay)
+                if excess.count == 8 {
+                    // One reading is off by up to a buffer, so compare averages.
+                    let mean = excess.reduce(0, +) / 8
+                    excess = []
+                    if let baseline { if floats != nil, abs(mean - baseline) > 4 { move = baseline - mean } } else { baseline = mean }
+                }
             }
         }
         if restartNow, !restart(fmt, delay: delay) {
             lock.lock(); failures += 1; needsRestart = true; lock.unlock(); return
         }
-        player.scheduleBuffer(buf); scheduled += Int64(n)
-        let dbgLine = "queued \(Int(depthMs(fmt) ?? -1)) ms, engine \(engine.isRunning), playing \(player.isPlaying), peak \(String(format: "%.2f", peak)), \(Int(fmt.sampleRate)) Hz x\(fmt.channelCount) \(fmt.commonFormat == .pcmFormatFloat32 ? "f32" : "other") \(fmt.isInterleaved ? "interleaved" : "planar")"
-        lock.lock(); buffers += 1; dbg = dbgLine; lock.unlock()
+
+        var buf = input, peak: Float = 0, lowest: Float = 1
+        if let floats {
+            let ch = (0..<channels).map { floats[$0] }
+            for p in ch { var m: Float = 0; vDSP_maxmgv(p, 1, &m, vDSP_Length(input.frameLength)); peak = max(peak, m) }
+            if limiter?.channels != channels || soundRate != rate {
+                limiter = Limiter(sampleRate: rate, channels: channels); shifter = nil; soundRate = rate
+            }
+            if shifter == nil || restartNow { shifter = DelayShift(channels: channels) }
+            if move != 0 {
+                shifter!.shift(by: Int((move * rate / 1000).rounded()), fast: abs(move) > 15)
+                excess = []
+                lock.lock(); shifts += 1; lock.unlock()
+            }
+            let out = shifter!.process(ch, frames: Int(input.frameLength))
+            let n = out[0].count
+            guard n > 0, let made = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(n)), let to = made.floatChannelData else { return }
+            made.frameLength = AVAudioFrameCount(n)
+            for c in 0..<channels { out[c].withUnsafeBufferPointer { to[c].update(from: $0.baseAddress!, count: n) } }
+            // Many HDMI capture cards hand over sound far below normal level: amplify, and turn loud passages down
+            // smoothly. "Original level" keeps the samples as they are.
+            lowest = limiter!.process((0..<channels).map { to[$0] }, frames: n,
+                                      gain: Float(pow(10.0, curGainDb / 20.0)), ceiling: curGainDb > 0 ? 0.89 : 1)
+            buf = made
+        }
+        player.scheduleBuffer(buf); scheduled += Int64(buf.frameLength)
+        let dbgLine = "queued \(Int(depthMs(fmt) ?? -1)) ms, engine \(engine.isRunning), playing \(player.isPlaying), \(Int(rate)) Hz x\(channels) \(fmt.commonFormat == .pcmFormatFloat32 ? "f32" : "other") \(fmt.isInterleaved ? "interleaved" : "planar")"
+        lock.lock(); buffers += 1; dbg = dbgLine; peakIn = max(peakIn, peak); lowestGain = min(lowestGain, lowest); lock.unlock()
     }
 }
 
@@ -2065,6 +2096,50 @@ final class RawUVCCapture {
             ("", "Elgato 4K X", "", elgatoAudio, -1)] as [(String, String, String, [AC], Int)]
             where (CaptureAudioMatch.pick(mode: mode, videoName: name, videoModelID: model, candidates: list) ?? -1) != want {
             fputs("SELFTEST FAIL: capture audio pick(\(mode), \(name)) should be \(want)\n", stderr); return false
+        }
+        // Sound limiter: quiet sound gets exactly the boost, loud sound stays under the ceiling without being cut off,
+        // and the way the card splits the sound into buffers makes no difference.
+        func limited(_ input: [Float], block: Int, gain: Float, ceiling: Float) -> [Float] {
+            var l = Limiter(sampleRate: 48_000, channels: 2), left = input, right = input.map { -$0 / 2 }
+            left.withUnsafeMutableBufferPointer { a in right.withUnsafeMutableBufferPointer { b in
+                for i in stride(from: 0, to: input.count, by: block) {
+                    _ = l.process([a.baseAddress! + i, b.baseAddress! + i], frames: min(block, input.count - i), gain: gain, ceiling: ceiling)
+                }
+            } }
+            return zip(left, right).allSatisfy({ abs($0 + 2 * $1) < 1e-4 }) ? left : []      // empty = channels got different gains
+        }
+        let tone = (0..<240_000).map { Float(sin(2 * Double.pi * 440 * Double($0) / 48_000)) }
+        let ahead = Limiter(sampleRate: 48_000, channels: 2).lookahead
+        let quiet = limited(tone.map { $0 * 0.05 }, block: 512, gain: 10, ceiling: 0.89)
+        guard quiet.count == tone.count, (ahead..<tone.count).allSatisfy({ abs(quiet[$0] - tone[$0 - ahead] * 0.5) < 1e-5 }) else {
+            fputs("SELFTEST FAIL: limiter changed quiet sound\n", stderr); return false
+        }
+        let original = limited(tone, block: 512, gain: 1, ceiling: 1)
+        guard original.count == tone.count, (ahead..<tone.count).allSatisfy({ original[$0] == tone[$0 - ahead] }) else {
+            fputs("SELFTEST FAIL: limiter changed sound at the original level\n", stderr); return false
+        }
+        let loud = limited(tone, block: 512, gain: 10, ceiling: 0.89)
+        guard loud.count == tone.count, loud.allSatisfy({ abs($0) <= 0.89 }),
+              (192_000..<240_000).allSatisfy({ abs(loud[$0] - tone[$0 - ahead] * 0.89) < 0.01 }) else {
+            fputs("SELFTEST FAIL: limiter cut loud sound off\n", stderr); return false
+        }
+        guard loud == limited(tone, block: 333, gain: 10, ceiling: 0.89) else {
+            fputs("SELFTEST FAIL: limiter depends on the buffer size\n", stderr); return false
+        }
+        // Delay shift: the tone stays a clean tone while it moves by 20 ms either way, and is untouched afterwards.
+        for move in [960, -960] {
+            var shifter = DelayShift(channels: 1), input = (0..<300_000).map { Float(sin(2 * Double.pi * 1000 * Double($0) / 48_000)) }
+            shifter.shift(by: move, fast: true)
+            var out: [Float] = []
+            input.withUnsafeMutableBufferPointer { p in
+                for i in stride(from: 0, to: 299_520, by: 512) { out += shifter.process([p.baseAddress! + i], frames: 512)[0] }
+            }
+            let steady = out.dropFirst(64)                                                  // the tone starts abruptly
+            let steepest = zip(steady.dropFirst(), steady).map { abs($0 - $1) }.max() ?? 1      // a click would stand out
+            guard out.count == 299_520 + move, steepest < 0.1325, out.map({ abs($0) }).max()! < 1.001,
+                  (250_000..<298_000).allSatisfy({ out[$0] == input[$0 - 16 - move] }) else {
+                fputs("SELFTEST FAIL: delay shift by \(move) samples (\(out.count) out, steepest \(steepest))\n", stderr); return false
+            }
         }
         // One-click update: release parsing, and the signature check with the shipped public key.
         let json = #"{"tag_name":"v1.2.0","html_url":"https://x/r","body":"**New** thing\n\n---\n\n新东西\n\nSHA-256: `ab`","assets":[{"name":"Macap-v1.2.0-macOS-arm64.dmg","browser_download_url":"https://x/a.dmg"},{"name":"Macap-v1.2.0-macOS-arm64.dmg.sig","browser_download_url":"https://x/a.dmg.sig"}]}"#
